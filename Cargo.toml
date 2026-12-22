@@ -1,0 +1,12 @@
+[package]
+name = "locallmy"
+version = "0.1.0"
+edition = "2024"
+description = "Zero-jargon local open-source LLM runner that analyzes your disk space and hardware first, then lets anyone test the best fitting model in one click."
+license = "MIT"
+repository = "https://github.com/riff4/locallmy"
+readme = "README.md"
+keywords = ["llm", "ai", "local-llm", "hardware", "cli"]
+categories = ["command-line-utilities"]
+
+[dependencies]

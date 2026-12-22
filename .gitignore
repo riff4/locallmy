@@ -1,0 +1,15 @@
+# Rust build artifacts
+/target
+
+# Local models & temporary downloads
+*.gguf
+*.bin
+*.safetensors
+.locallmy/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
