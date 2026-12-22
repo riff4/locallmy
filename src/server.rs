@@ -1,0 +1,935 @@
+//! Embedded local HTTP/SSE server and zero-jargon Web UI for `locallmy` v0.3.
+
+use std::collections::HashMap;
+use std::convert::Infallible;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use axum::extract::{Path as AxumPath, Query, State};
+use axum::http::{StatusCode, header};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post};
+use axum::{Json, Router};
+use futures_util::StreamExt;
+use reqwest::Client;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use tokio::net::TcpListener;
+use tokio::sync::{Mutex, RwLock, broadcast, mpsc, watch};
+
+use crate::catalog::{ModelEntry, UseCase, find_model_by_id};
+use crate::downloader::{DownloadPhase, DownloadProgress, download_file_resumable};
+use crate::error::{LocallmyError, Result};
+use crate::hardware::{ComputeBackend, HardwareProfile, detect_hardware};
+use crate::recommender::{
+    CompatibilityIssue, RecommendationBundle, evaluate_model, recommend_models,
+};
+use crate::runtime::{ActiveSessionInfo, RuntimeManager, ensure_runtime_installed};
+use crate::storage::{StorageManager, StorageSummary};
+
+const INDEX_HTML: &str = include_str!("../web/index.html");
+const STYLE_CSS: &str = include_str!("../web/style.css");
+const APP_JS: &str = include_str!("../web/app.js");
+const MODEL_DISK_MARGIN_BYTES: u64 = 512 * 1024 * 1024;
+const EVENT_CHANNEL_CAPACITY: usize = 64;
+
+/// Progress state tracked for the active preparation/download job.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JobStatus {
+    pub model_id: String,
+    pub model_name: String,
+    pub phase: DownloadPhase,
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+    pub percent: f64,
+    pub speed_bytes_per_sec: f64,
+    pub message: String,
+}
+
+impl JobStatus {
+    fn from_progress(model: &ModelEntry, p: DownloadProgress) -> Self {
+        Self {
+            model_id: model.id.clone(),
+            model_name: model.display_name.clone(),
+            phase: p.phase,
+            downloaded_bytes: p.downloaded_bytes,
+            total_bytes: p.total_bytes,
+            percent: p.percent,
+            speed_bytes_per_sec: p.speed_bytes_per_sec,
+            message: p.message,
+        }
+    }
+
+    fn is_running(&self) -> bool {
+        matches!(
+            self.phase,
+            DownloadPhase::Checking
+                | DownloadPhase::Downloading
+                | DownloadPhase::Verifying
+                | DownloadPhase::Extracting
+                | DownloadPhase::Starting
+        )
+    }
+}
+
+/// Real-time events broadcast over `/api/events` (SSE).
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ServerEvent {
+    JobProgress { job: JobStatus },
+    SessionStarted { session: ActiveSessionInfo },
+    SessionStopped,
+}
+
+/// Shared state held by the local `axum` server.
+pub struct AppState {
+    pub storage: StorageManager,
+    pub hardware: RwLock<HardwareProfile>,
+    pub catalog: Vec<ModelEntry>,
+    pub runtime: Mutex<RuntimeManager>,
+    pub job_state: RwLock<Option<JobStatus>>,
+    pub job_cancel: Mutex<Option<watch::Sender<bool>>>,
+    pub events_tx: broadcast::Sender<ServerEvent>,
+    pub http: Client,
+    pub preferred_backend: Option<ComputeBackend>,
+    pub custom_llama_server: Option<PathBuf>,
+}
+
+impl AppState {
+    pub fn new(
+        storage: StorageManager,
+        hardware: HardwareProfile,
+        catalog: Vec<ModelEntry>,
+        preferred_backend: Option<ComputeBackend>,
+        custom_llama_server: Option<PathBuf>,
+    ) -> Arc<Self> {
+        let (events_tx, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
+        let http = Client::builder()
+            .user_agent(format!("locallmy/{}", env!("CARGO_PKG_VERSION")))
+            .build()
+            .unwrap_or_else(|_| Client::new());
+
+        Arc::new(Self {
+            storage,
+            hardware: RwLock::new(hardware),
+            catalog,
+            runtime: Mutex::new(RuntimeManager::new()),
+            job_state: RwLock::new(None),
+            job_cancel: Mutex::new(None),
+            events_tx,
+            http,
+            preferred_backend,
+            custom_llama_server,
+        })
+    }
+
+    pub async fn status_payload(&self) -> Result<StatusPayload> {
+        let hardware = self.hardware.read().await.clone();
+        let effective_memory_gib = hardware.effective_model_memory_gib();
+        let storage = self.storage.summary(hardware.free_disk_gib)?;
+        let active_session = self.runtime.lock().await.active_session();
+        let active_job = self.job_state.read().await.clone();
+
+        let mut recommendations = HashMap::new();
+        for (key, uc) in [
+            ("general_chat", UseCase::GeneralChat),
+            ("coding", UseCase::Coding),
+            ("document_summary", UseCase::DocumentSummary),
+        ] {
+            let entry = match recommend_models(&hardware, &self.catalog, Some(uc)) {
+                Ok(bundle) => RecommendationOrIssue::Bundle(bundle),
+                Err(issue) => RecommendationOrIssue::Issue(issue),
+            };
+            recommendations.insert(key.to_string(), entry);
+        }
+
+        Ok(StatusPayload {
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            effective_memory_gib,
+            hardware,
+            recommendations,
+            storage,
+            active_session,
+            active_job,
+        })
+    }
+
+    async fn emit_job(&self, job: JobStatus) {
+        *self.job_state.write().await = Some(job.clone());
+        let _ = self.events_tx.send(ServerEvent::JobProgress { job });
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(untagged)]
+pub enum RecommendationOrIssue {
+    Bundle(RecommendationBundle),
+    Issue(CompatibilityIssue),
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct StatusPayload {
+    pub version: String,
+    pub effective_memory_gib: f64,
+    pub hardware: HardwareProfile,
+    pub recommendations: HashMap<String, RecommendationOrIssue>,
+    pub storage: StorageSummary,
+    pub active_session: Option<ActiveSessionInfo>,
+    pub active_job: Option<JobStatus>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RecommendationsQuery {
+    use_case: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CleanupRequest {
+    #[serde(default)]
+    include_runtime: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatMessage {
+    pub role: String,
+    pub content: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct ChatRequest {
+    messages: Vec<ChatMessage>,
+    #[serde(default)]
+    creativity: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct ChatStreamEvent {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    delta: Option<String>,
+    done: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stats: Option<ChatStats>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct ChatStats {
+    tokens: u64,
+    words_per_sec: f64,
+    elapsed_ms: u64,
+}
+
+/// Builds the full local `axum` router (also reused in unit/integration tests).
+pub fn build_router(state: Arc<AppState>) -> Router {
+    Router::new()
+        .route("/", get(serve_index))
+        .route("/assets/style.css", get(serve_css))
+        .route("/assets/app.js", get(serve_js))
+        .route("/api/status", get(get_status))
+        .route("/api/hardware/refresh", post(refresh_hardware))
+        .route("/api/recommendations", get(get_recommendations))
+        .route("/api/models/{id}/prepare", post(prepare_model))
+        .route("/api/models/{id}", delete(delete_model))
+        .route("/api/jobs/cancel", post(cancel_job))
+        .route("/api/events", get(events_sse))
+        .route("/api/session/stop", post(stop_session))
+        .route("/api/chat", post(chat_stream))
+        .route("/api/storage/cleanup", post(cleanup_storage))
+        .with_state(state)
+}
+
+/// Runs the embedded local server on `127.0.0.1:<port>` (falling back to an ephemeral port if busy).
+pub async fn serve(state: Arc<AppState>, port: u16, open_browser: bool) -> Result<()> {
+    let preferred_addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let listener = match TcpListener::bind(preferred_addr).await {
+        Ok(l) => l,
+        Err(_) => TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0))).await?,
+    };
+    let bound_addr = listener.local_addr()?;
+    let url = format!("http://{bound_addr}");
+
+    println!(
+        "locallmy v{} est prêt sur : {url}",
+        env!("CARGO_PKG_VERSION")
+    );
+    println!("Appuyez sur Ctrl+C pour arrêter proprement le serveur et le moteur local.");
+
+    if open_browser {
+        let _ = open::that(&url);
+    }
+
+    let app = build_router(Arc::clone(&state));
+    let shutdown_state = Arc::clone(&state);
+
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async move {
+            let _ = tokio::signal::ctrl_c().await;
+            println!("\nArrêt de locallmy et libération de la mémoire…");
+            if let Some(cancel_tx) = shutdown_state.job_cancel.lock().await.take() {
+                let _ = cancel_tx.send(true);
+            }
+            shutdown_state.runtime.lock().await.stop().await;
+        })
+        .await
+        .map_err(|e| LocallmyError::Other(e.to_string()))?;
+
+    Ok(())
+}
+
+async fn serve_index() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        INDEX_HTML,
+    )
+}
+
+async fn serve_css() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+        STYLE_CSS,
+    )
+}
+
+async fn serve_js() -> impl IntoResponse {
+    (
+        [(
+            header::CONTENT_TYPE,
+            "application/javascript; charset=utf-8",
+        )],
+        APP_JS,
+    )
+}
+
+fn json_error(status: StatusCode, msg: impl Into<String>) -> Response {
+    (status, Json(json!({ "error": msg.into() }))).into_response()
+}
+
+async fn get_status(State(state): State<Arc<AppState>>) -> Response {
+    match state.status_payload().await {
+        Ok(payload) => Json(payload).into_response(),
+        Err(err) => json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+    }
+}
+
+async fn refresh_hardware(State(state): State<Arc<AppState>>) -> Response {
+    let hw = detect_hardware(state.storage.root());
+    *state.hardware.write().await = hw;
+    get_status(State(state)).await
+}
+
+async fn get_recommendations(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<RecommendationsQuery>,
+) -> Response {
+    let use_case = query.use_case.as_deref().and_then(UseCase::from_str_loose);
+    let hw = state.hardware.read().await.clone();
+    match recommend_models(&hw, &state.catalog, use_case) {
+        Ok(bundle) => Json(bundle).into_response(),
+        Err(issue) => (StatusCode::OK, Json(issue)).into_response(),
+    }
+}
+
+async fn prepare_model(
+    State(state): State<Arc<AppState>>,
+    AxumPath(model_id): AxumPath<String>,
+) -> Response {
+    if let Err(err) = StorageManager::validate_safe_id(&model_id) {
+        return json_error(StatusCode::BAD_REQUEST, err.to_string());
+    }
+    let Some(model) = find_model_by_id(&state.catalog, &model_id).cloned() else {
+        return json_error(
+            StatusCode::NOT_FOUND,
+            format!("Modèle inconnu : {model_id}"),
+        );
+    };
+
+    if state
+        .job_state
+        .read()
+        .await
+        .as_ref()
+        .is_some_and(JobStatus::is_running)
+    {
+        return json_error(
+            StatusCode::CONFLICT,
+            "Une autre préparation est déjà en cours.",
+        );
+    }
+
+    let (cancel_tx, cancel_rx) = watch::channel(false);
+    *state.job_cancel.lock().await = Some(cancel_tx);
+
+    let initial = JobStatus {
+        model_id: model.id.clone(),
+        model_name: model.display_name.clone(),
+        phase: DownloadPhase::Checking,
+        downloaded_bytes: 0,
+        total_bytes: Some(model.file_size_bytes),
+        percent: 0.0,
+        speed_bytes_per_sec: 0.0,
+        message: "Vérification de votre configuration et du moteur local…".to_string(),
+    };
+    state.emit_job(initial).await;
+
+    let bg_state = Arc::clone(&state);
+    tokio::spawn(async move {
+        let outcome = run_prepare_pipeline(Arc::clone(&bg_state), model.clone(), cancel_rx).await;
+        *bg_state.job_cancel.lock().await = None;
+
+        match outcome {
+            Ok(session) => {
+                bg_state
+                    .emit_job(JobStatus {
+                        model_id: model.id.clone(),
+                        model_name: model.display_name.clone(),
+                        phase: DownloadPhase::Completed,
+                        downloaded_bytes: model.file_size_bytes,
+                        total_bytes: Some(model.file_size_bytes),
+                        percent: 100.0,
+                        speed_bytes_per_sec: 0.0,
+                        message: "Modèle prêt pour la discussion hors-ligne.".to_string(),
+                    })
+                    .await;
+                let _ = bg_state
+                    .events_tx
+                    .send(ServerEvent::SessionStarted { session });
+            }
+            Err(LocallmyError::Cancelled) => {
+                bg_state
+                    .emit_job(JobStatus {
+                        model_id: model.id,
+                        model_name: model.display_name,
+                        phase: DownloadPhase::Cancelled,
+                        downloaded_bytes: 0,
+                        total_bytes: None,
+                        percent: 0.0,
+                        speed_bytes_per_sec: 0.0,
+                        message: "Préparation annulée (reprise possible plus tard).".to_string(),
+                    })
+                    .await;
+            }
+            Err(err) => {
+                bg_state
+                    .emit_job(JobStatus {
+                        model_id: model.id,
+                        model_name: model.display_name,
+                        phase: DownloadPhase::Failed,
+                        downloaded_bytes: 0,
+                        total_bytes: None,
+                        percent: 0.0,
+                        speed_bytes_per_sec: 0.0,
+                        message: err.to_string(),
+                    })
+                    .await;
+            }
+        }
+    });
+
+    (StatusCode::ACCEPTED, Json(json!({ "started": true }))).into_response()
+}
+
+async fn run_prepare_pipeline(
+    state: Arc<AppState>,
+    model: ModelEntry,
+    cancel_rx: watch::Receiver<bool>,
+) -> Result<ActiveSessionInfo> {
+    let hw = state.hardware.read().await.clone();
+
+    // 1. Ensure llama-server runtime is present.
+    let (prog_tx, mut prog_rx) = mpsc::channel::<DownloadProgress>(32);
+    let relay_state = Arc::clone(&state);
+    let relay_model = model.clone();
+    let relay = tokio::spawn(async move {
+        while let Some(progress) = prog_rx.recv().await {
+            relay_state
+                .emit_job(JobStatus::from_progress(&relay_model, progress))
+                .await;
+        }
+    });
+
+    let binary_path = ensure_runtime_installed(
+        &state.http,
+        &state.storage,
+        &hw,
+        state.preferred_backend,
+        state.custom_llama_server.as_deref(),
+        Some(&cancel_rx),
+        |p| {
+            let _ = prog_tx.try_send(p);
+        },
+    )
+    .await;
+
+    let binary_path = match binary_path {
+        Ok(b) => b,
+        Err(e) => {
+            drop(prog_tx);
+            let _ = relay.await;
+            return Err(e);
+        }
+    };
+
+    // 2. Ensure GGUF model is downloaded and SHA-256 verified.
+    let model_path = state.storage.model_path(&model.id)?;
+    let part_path = state.storage.model_part_path(&model.id)?;
+
+    if !state.storage.is_model_installed(&model.id) {
+        let free_bytes = (hw.free_disk_gib.max(0.0) * 1024.0 * 1024.0 * 1024.0) as u64;
+        let dl_res = download_file_resumable(
+            &state.http,
+            &model.download_url,
+            &model_path,
+            &part_path,
+            Some(&model.sha256),
+            Some(model.file_size_bytes),
+            Some(free_bytes),
+            MODEL_DISK_MARGIN_BYTES,
+            Some(&cancel_rx),
+            |p| {
+                let _ = prog_tx.try_send(p);
+            },
+        )
+        .await;
+        if let Err(e) = dl_res {
+            drop(prog_tx);
+            let _ = relay.await;
+            return Err(e);
+        }
+    }
+
+    drop(prog_tx);
+    let _ = relay.await;
+
+    if *cancel_rx.borrow() {
+        return Err(LocallmyError::Cancelled);
+    }
+
+    // 3. Start llama-server on an ephemeral localhost port.
+    state
+        .emit_job(JobStatus {
+            model_id: model.id.clone(),
+            model_name: model.display_name.clone(),
+            phase: DownloadPhase::Starting,
+            downloaded_bytes: model.file_size_bytes,
+            total_bytes: Some(model.file_size_bytes),
+            percent: 100.0,
+            speed_bytes_per_sec: 0.0,
+            message: "Chargement du modèle en mémoire locale…".to_string(),
+        })
+        .await;
+
+    let rec = evaluate_model(&hw, &model, Some(model.primary_use_case)).ok_or_else(|| {
+        LocallmyError::Other(
+            "Ce modèle dépasse la mémoire disponible sur votre ordinateur.".to_string(),
+        )
+    })?;
+
+    let session = state
+        .runtime
+        .lock()
+        .await
+        .start_model(&state.http, &binary_path, &model, &model_path, &hw, &rec)
+        .await?;
+
+    // Refresh disk reading after download.
+    *state.hardware.write().await = detect_hardware(state.storage.root());
+    Ok(session)
+}
+
+async fn cancel_job(State(state): State<Arc<AppState>>) -> Response {
+    if let Some(cancel_tx) = state.job_cancel.lock().await.as_ref() {
+        let _ = cancel_tx.send(true);
+        return Json(json!({ "cancelled": true })).into_response();
+    }
+    Json(json!({ "cancelled": false })).into_response()
+}
+
+async fn events_sse(
+    State(state): State<Arc<AppState>>,
+) -> Sse<impl futures_util::Stream<Item = std::result::Result<Event, Infallible>>> {
+    let mut rx = state.events_tx.subscribe();
+    let initial_job = state.job_state.read().await.clone();
+
+    let (tx, out_rx) = mpsc::channel::<std::result::Result<Event, Infallible>>(32);
+    tokio::spawn(async move {
+        if let Some(job) = initial_job
+            && let Ok(data) = serde_json::to_string(&ServerEvent::JobProgress { job })
+            && tx.send(Ok(Event::default().data(data))).await.is_err()
+        {
+            return;
+        }
+        while let Ok(evt) = rx.recv().await {
+            if let Ok(data) = serde_json::to_string(&evt)
+                && tx.send(Ok(Event::default().data(data))).await.is_err()
+            {
+                break;
+            }
+        }
+    });
+
+    let stream = futures_util::stream::unfold(out_rx, |mut r| async move {
+        r.recv().await.map(|item| (item, r))
+    });
+
+    Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
+}
+
+async fn stop_session(State(state): State<Arc<AppState>>) -> Response {
+    state.runtime.lock().await.stop().await;
+    let _ = state.events_tx.send(ServerEvent::SessionStopped);
+    Json(json!({ "stopped": true })).into_response()
+}
+
+async fn delete_model(
+    State(state): State<Arc<AppState>>,
+    AxumPath(model_id): AxumPath<String>,
+) -> Response {
+    if let Err(err) = StorageManager::validate_safe_id(&model_id) {
+        return json_error(StatusCode::BAD_REQUEST, err.to_string());
+    }
+
+    let should_stop = state
+        .runtime
+        .lock()
+        .await
+        .active_session()
+        .is_some_and(|s| s.model_id == model_id);
+    if should_stop {
+        state.runtime.lock().await.stop().await;
+        let _ = state.events_tx.send(ServerEvent::SessionStopped);
+    }
+
+    let freed_bytes = match state.storage.delete_model(&model_id) {
+        Ok(b) => b,
+        Err(err) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+    };
+
+    let hw = detect_hardware(state.storage.root());
+    let storage = match state.storage.summary(hw.free_disk_gib) {
+        Ok(s) => s,
+        Err(err) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+    };
+    *state.hardware.write().await = hw.clone();
+
+    Json(json!({
+        "freed_bytes": freed_bytes,
+        "storage": storage,
+        "hardware": hw,
+    }))
+    .into_response()
+}
+
+async fn cleanup_storage(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<CleanupRequest>,
+) -> Response {
+    state.runtime.lock().await.stop().await;
+    let _ = state.events_tx.send(ServerEvent::SessionStopped);
+
+    let freed_bytes = match state.storage.cleanup_all(req.include_runtime) {
+        Ok(b) => b,
+        Err(err) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+    };
+
+    let hw = detect_hardware(state.storage.root());
+    let storage = match state.storage.summary(hw.free_disk_gib) {
+        Ok(s) => s,
+        Err(err) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+    };
+    *state.hardware.write().await = hw.clone();
+
+    Json(json!({
+        "freed_bytes": freed_bytes,
+        "storage": storage,
+        "hardware": hw,
+    }))
+    .into_response()
+}
+
+async fn chat_stream(State(state): State<Arc<AppState>>, Json(req): Json<ChatRequest>) -> Response {
+    let session = match state.runtime.lock().await.active_session() {
+        Some(s) => s,
+        None => {
+            return json_error(
+                StatusCode::CONFLICT,
+                "Aucun modèle n'est actuellement démarré. Lancez un modèle avant d'envoyer un message.",
+            );
+        }
+    };
+
+    let temperature = match req.creativity.as_deref() {
+        Some("precise") => 0.2,
+        Some("creative") => 1.0,
+        _ => 0.7,
+    };
+
+    let upstream_url = format!("http://127.0.0.1:{}/v1/chat/completions", session.port);
+    let upstream_body = json!({
+        "model": session.model_id,
+        "messages": req.messages,
+        "stream": true,
+        "temperature": temperature,
+    });
+
+    let upstream_resp = match state
+        .http
+        .post(&upstream_url)
+        .json(&upstream_body)
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(err) => {
+            return json_error(
+                StatusCode::BAD_GATEWAY,
+                format!("Impossible de joindre le moteur local : {err}"),
+            );
+        }
+    };
+
+    if !upstream_resp.status().is_success() {
+        let status = upstream_resp.status();
+        let body = upstream_resp.text().await.unwrap_or_default();
+        return json_error(
+            StatusCode::BAD_GATEWAY,
+            format!("Erreur du moteur local ({status}) : {body}"),
+        );
+    }
+
+    let (tx, rx) = mpsc::channel::<std::result::Result<Event, Infallible>>(64);
+    tokio::spawn(async move {
+        let started = Instant::now();
+        let mut line_buffer = String::new();
+        let mut token_count: u64 = 0;
+        let mut word_acc = String::new();
+        let mut stream = upstream_resp.bytes_stream();
+
+        while let Some(chunk_res) = stream.next().await {
+            let chunk = match chunk_res {
+                Ok(c) => c,
+                Err(err) => {
+                    let payload = ChatStreamEvent {
+                        delta: None,
+                        done: true,
+                        stats: None,
+                        error: Some(format!("Flux interrompu : {err}")),
+                    };
+                    if let Ok(json) = serde_json::to_string(&payload) {
+                        let _ = tx.send(Ok(Event::default().data(json))).await;
+                    }
+                    return;
+                }
+            };
+
+            line_buffer.push_str(&String::from_utf8_lossy(&chunk));
+
+            while let Some(newline_idx) = line_buffer.find('\n') {
+                let line = line_buffer[..newline_idx].trim().to_string();
+                line_buffer.drain(..=newline_idx);
+
+                if let Some(delta) = parse_openai_sse_delta(&line) {
+                    token_count += 1;
+                    word_acc.push_str(&delta);
+                    let payload = ChatStreamEvent {
+                        delta: Some(delta),
+                        done: false,
+                        stats: None,
+                        error: None,
+                    };
+                    if let Ok(json) = serde_json::to_string(&payload)
+                        && tx.send(Ok(Event::default().data(json))).await.is_err()
+                    {
+                        return;
+                    }
+                }
+            }
+        }
+
+        let elapsed = started.elapsed();
+        let elapsed_secs = elapsed.as_secs_f64().max(0.05);
+        let words = word_acc.split_whitespace().count() as f64;
+        let final_evt = ChatStreamEvent {
+            delta: None,
+            done: true,
+            stats: Some(ChatStats {
+                tokens: token_count,
+                words_per_sec: (words / elapsed_secs).max(0.1),
+                elapsed_ms: elapsed.as_millis() as u64,
+            }),
+            error: None,
+        };
+        if let Ok(json) = serde_json::to_string(&final_evt) {
+            let _ = tx.send(Ok(Event::default().data(json))).await;
+        }
+    });
+
+    let out_stream =
+        futures_util::stream::unfold(
+            rx,
+            |mut r| async move { r.recv().await.map(|item| (item, r)) },
+        );
+
+    Sse::new(out_stream).into_response()
+}
+
+/// Extracts a content delta from a single OpenAI-compatible SSE `data:` line.
+pub fn parse_openai_sse_delta(line: &str) -> Option<String> {
+    let data = line.strip_prefix("data:")?.trim();
+    if data.is_empty() || data == "[DONE]" {
+        return None;
+    }
+    let val: serde_json::Value = serde_json::from_str(data).ok()?;
+    let delta = val
+        .get("choices")?
+        .get(0)?
+        .get("delta")?
+        .get("content")?
+        .as_str()?;
+    if delta.is_empty() {
+        None
+    } else {
+        Some(delta.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::default_catalog;
+    use crate::hardware::GpuKind;
+    use axum::body::{Body, to_bytes};
+    use axum::http::Request;
+    use tempfile::TempDir;
+    use tower::ServiceExt;
+
+    fn test_state() -> (TempDir, Arc<AppState>) {
+        let tmp = TempDir::new().unwrap();
+        let storage = StorageManager::new(tmp.path().to_path_buf()).unwrap();
+        let hw = HardwareProfile {
+            os: "linux".into(),
+            os_version: "Ubuntu 24.04".into(),
+            arch: "x86_64".into(),
+            cpu_brand: "Test CPU".into(),
+            cpu_physical_cores: 4,
+            cpu_logical_cores: 8,
+            total_ram_gib: 16.0,
+            available_ram_gib: 12.0,
+            free_disk_gib: 80.0,
+            total_disk_gib: 256.0,
+            storage_path: tmp.path().display().to_string(),
+            gpus: vec![],
+            gpu_kind: GpuKind::None,
+            gpu_name: None,
+            gpu_vram_gib: None,
+            recommended_backend: ComputeBackend::Cpu,
+            estimated_memory_bandwidth_gbps: 38.0,
+        };
+        let state = AppState::new(storage, hw, default_catalog(), None, None);
+        (tmp, state)
+    }
+
+    #[tokio::test]
+    async fn serves_embedded_web_assets_and_status_api() {
+        let (_tmp, state) = test_state();
+        let app = build_router(state);
+
+        let html_resp = app
+            .clone()
+            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(html_resp.status(), StatusCode::OK);
+        let html_bytes = to_bytes(html_resp.into_body(), usize::MAX).await.unwrap();
+        let html = String::from_utf8_lossy(&html_bytes);
+        assert!(html.contains("locallmy"));
+
+        let status_resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/status")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(status_resp.status(), StatusCode::OK);
+        let body = to_bytes(status_resp.into_body(), usize::MAX).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["version"], env!("CARGO_PKG_VERSION"));
+        assert!(json["recommendations"]["general_chat"]["profiles"].is_array());
+    }
+
+    #[tokio::test]
+    async fn rejects_chat_when_no_session_is_active() {
+        let (_tmp, state) = test_state();
+        let app = build_router(state);
+
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/chat")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"messages":[{"role":"user","content":"Bonjour"}]}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn deletes_model_and_cleans_storage_via_api() {
+        let (_tmp, state) = test_state();
+        let path = state.storage.model_path("qwen3-0.6b").unwrap();
+        std::fs::write(&path, vec![7u8; 2048]).unwrap();
+        let app = build_router(state);
+
+        let del_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri("/api/models/qwen3-0.6b")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(del_resp.status(), StatusCode::OK);
+        let body = to_bytes(del_resp.into_body(), usize::MAX).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["freed_bytes"], 2048);
+
+        let bad_resp = app
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri("/api/models/bad..id")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_resp.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[test]
+    fn parses_openai_sse_delta_lines() {
+        assert_eq!(
+            parse_openai_sse_delta(r#"data: {"choices":[{"delta":{"content":"Bonjour"}}]}"#),
+            Some("Bonjour".to_string())
+        );
+        assert_eq!(parse_openai_sse_delta("data: [DONE]"), None);
+        assert_eq!(
+            parse_openai_sse_delta(r#"data: {"choices":[{"delta":{}}]}"#),
+            None
+        );
+    }
+}

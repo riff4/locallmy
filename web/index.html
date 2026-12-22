@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>locallmy — Votre IA locale, sans jargon</title>
+    <link rel="stylesheet" href="/assets/style.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">L</div>
+          <div>
+            <div class="brand-name">locallmy</div>
+            <div class="brand-tag">100 % local · Hors-ligne · Privé</div>
+          </div>
+        </div>
+
+        <div class="topbar-metrics">
+          <div class="mini-metric" title="Mémoire utilisable pour le modèle">
+            <span class="mini-label">Mémoire IA</span>
+            <strong id="top-mem">—</strong>
+          </div>
+          <div class="mini-metric" title="Espace disque libre">
+            <span class="mini-label">Disque libre</span>
+            <strong id="top-disk">—</strong>
+          </div>
+          <button id="btn-open-storage" class="btn btn-secondary btn-sm" type="button">
+            Gérer mon espace
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main class="container">
+      <nav class="stepper" aria-label="Parcours guidé">
+        <button class="step-item active" data-step="1" type="button">
+          <span class="step-num">1</span>
+          <span class="step-title">Analyse du PC</span>
+        </button>
+        <div class="step-line" aria-hidden="true"></div>
+        <button class="step-item" data-step="2" type="button">
+          <span class="step-num">2</span>
+          <span class="step-title">Choix par usage</span>
+        </button>
+        <div class="step-line" aria-hidden="true"></div>
+        <button class="step-item" data-step="3" type="button">
+          <span class="step-num">3</span>
+          <span class="step-title">Chat local privé</span>
+        </button>
+      </nav>
+
+      <div id="global-toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+      <!-- STEP 1: HARDWARE ANALYSIS -->
+      <section id="step-1" class="panel active">
+        <div class="hero">
+          <h1>Vérifions ce que votre ordinateur peut faire tourner</h1>
+          <p class="subtitle">
+            Aucune connaissance technique nécessaire : locallmy mesure votre mémoire et votre espace disque libre avant de vous proposer les meilleurs modèles open-source compatibles.
+          </p>
+        </div>
+
+        <div id="hw-verdict" class="verdict-banner">
+          Analyse en cours…
+        </div>
+
+        <div class="grid-3">
+          <article class="metric-card">
+            <div class="card-kicker">Mémoire utilisable</div>
+            <div class="card-value" id="hw-mem-usable">—</div>
+            <div class="card-detail" id="hw-mem-detail">—</div>
+            <div class="progress-track">
+              <div class="progress-fill" id="hw-mem-bar" style="width: 0%"></div>
+            </div>
+          </article>
+
+          <article class="metric-card">
+            <div class="card-kicker">Espace disque libre</div>
+            <div class="card-value" id="hw-disk-free">—</div>
+            <div class="card-detail" id="hw-disk-detail">Marge de sécurité de 2 Go préservée</div>
+            <div class="progress-track">
+              <div class="progress-fill" id="hw-disk-bar" style="width: 0%"></div>
+            </div>
+          </article>
+
+          <article class="metric-card">
+            <div class="card-kicker">Puissance & accélération</div>
+            <div class="card-value card-value-sm" id="hw-accel-name">—</div>
+            <div class="card-detail" id="hw-cpu-detail">—</div>
+            <span class="pill" id="hw-backend-badge">—</span>
+          </article>
+        </div>
+
+        <div class="panel-actions">
+          <button id="btn-refresh-hw" class="btn btn-secondary" type="button">
+            Réanalyser mon PC
+          </button>
+          <button id="btn-goto-step-2" class="btn btn-primary" type="button">
+            Choisir un modèle →
+          </button>
+        </div>
+      </section>
+
+      <!-- STEP 2: USE CASE & MODEL SELECTION -->
+      <section id="step-2" class="panel">
+        <div class="hero">
+          <h1>Quel usage voulez-vous tester ?</h1>
+          <p class="subtitle">
+            Choisissez simplement votre besoin. Les tailles disque et vitesses affichées sont adaptées à votre machine.
+          </p>
+        </div>
+
+        <div class="usecase-tabs" role="tablist" aria-label="Usage souhaité">
+          <button class="tab active" data-usecase="general_chat" role="tab" type="button">
+            <strong>Discussion & rédaction</strong>
+            <span>E-mails, questions, idées en français</span>
+          </button>
+          <button class="tab" data-usecase="coding" role="tab" type="button">
+            <strong>Code & développement</strong>
+            <span>Scripts, debug, explication de code</span>
+          </button>
+          <button class="tab" data-usecase="document_summary" role="tab" type="button">
+            <strong>Analyser & résumer</strong>
+            <span>Comptes rendus, synthèses privées</span>
+          </button>
+        </div>
+
+        <div id="compat-error" class="verdict-banner verdict-error hidden"></div>
+
+        <div id="profiles-grid" class="grid-3 profiles-grid"></div>
+
+        <div class="all-models-wrap">
+          <button id="btn-toggle-all" class="link-btn" type="button">
+            Voir tous les autres modèles compatibles
+          </button>
+          <div id="all-models-list" class="all-models-list hidden"></div>
+        </div>
+
+        <!-- PREPARATION / DOWNLOAD PROGRESS -->
+        <div id="prep-panel" class="prep-panel hidden" aria-live="polite">
+          <div class="prep-header">
+            <div>
+              <h2 id="prep-title">Préparation du modèle…</h2>
+              <p id="prep-message" class="muted">Initialisation…</p>
+            </div>
+            <button id="btn-cancel-job" class="btn btn-secondary btn-sm" type="button">
+              Annuler
+            </button>
+          </div>
+
+          <div class="prep-steps">
+            <div class="prep-step" data-phase="engine">1. Moteur local</div>
+            <div class="prep-step" data-phase="download">2. Téléchargement</div>
+            <div class="prep-step" data-phase="verify">3. Vérification SHA-256</div>
+            <div class="prep-step" data-phase="start">4. Démarrage</div>
+          </div>
+
+          <div class="progress-track progress-lg">
+            <div class="progress-fill" id="prep-bar" style="width: 0%"></div>
+          </div>
+          <div class="prep-meta">
+            <span id="prep-percent">0 %</span>
+            <span id="prep-speed">—</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- STEP 3: LOCAL STREAMING CHAT -->
+      <section id="step-3" class="panel">
+        <div class="chat-header">
+          <div>
+            <div class="chat-model-row">
+              <span class="status-dot" id="chat-status-dot"></span>
+              <strong id="chat-model-name">Aucun modèle démarré</strong>
+              <span class="pill pill-subtle" id="chat-backend-pill">—</span>
+            </div>
+            <p class="muted small" id="chat-model-meta">
+              Vos messages ne quittent jamais votre ordinateur.
+            </p>
+          </div>
+          <div class="chat-actions">
+            <button id="btn-new-chat" class="btn btn-secondary btn-sm" type="button">
+              Nouvelle discussion
+            </button>
+            <button id="btn-change-model" class="btn btn-secondary btn-sm" type="button">
+              Changer de modèle
+            </button>
+            <button id="btn-stop-session" class="btn btn-secondary btn-sm" type="button">
+              Arrêter le moteur
+            </button>
+            <button id="btn-delete-active" class="btn btn-danger-outline btn-sm" type="button">
+              Supprimer ce modèle
+            </button>
+          </div>
+        </div>
+
+        <div id="chat-empty-state" class="chat-empty">
+          <h2>Prêt à discuter hors-ligne</h2>
+          <p class="muted">Essayez l'une de ces idées ou écrivez votre propre question :</p>
+          <div id="starter-prompts" class="starter-prompts"></div>
+        </div>
+
+        <div id="chat-messages" class="chat-messages" aria-live="polite"></div>
+
+        <form id="chat-form" class="chat-composer">
+          <textarea
+            id="chat-input"
+            rows="2"
+            placeholder="Écrivez votre message (Entrée pour envoyer, Maj+Entrée pour une ligne)…"
+            required
+          ></textarea>
+          <div class="composer-bar">
+            <div class="tone-group" role="group" aria-label="Style de réponse">
+              <span class="small muted">Ton :</span>
+              <button type="button" class="tone-btn" data-tone="precise">Précis</button>
+              <button type="button" class="tone-btn active" data-tone="balanced">Équilibré</button>
+              <button type="button" class="tone-btn" data-tone="creative">Créatif</button>
+            </div>
+            <button id="btn-send-chat" class="btn btn-primary" type="submit">
+              Envoyer
+            </button>
+          </div>
+        </form>
+      </section>
+    </main>
+
+    <!-- STORAGE DRAWER -->
+    <div id="storage-backdrop" class="backdrop hidden"></div>
+    <aside id="storage-drawer" class="drawer hidden" aria-label="Gestion de l'espace disque">
+      <div class="drawer-header">
+        <div>
+          <h2>Gérer mon espace</h2>
+          <p class="muted small" id="storage-dir-label">—</p>
+        </div>
+        <button id="btn-close-storage" class="btn btn-secondary btn-sm" type="button" aria-label="Fermer">
+          ✕
+        </button>
+      </div>
+
+      <div class="drawer-summary">
+        <div class="summary-row">
+          <span>Modèles installés</span>
+          <strong id="storage-models-size">0 Mo</strong>
+        </div>
+        <div class="summary-row">
+          <span>Téléchargements partiels</span>
+          <strong id="storage-partial-size">0 Mo</strong>
+        </div>
+        <div class="summary-row">
+          <span>Moteur local (llama.cpp)</span>
+          <strong id="storage-runtime-size">0 Mo</strong>
+        </div>
+        <div class="summary-row summary-total">
+          <span>Total utilisé par locallmy</span>
+          <strong id="storage-total-size">0 Mo</strong>
+        </div>
+      </div>
+
+      <div class="drawer-section">
+        <h3>Modèles présents sur le disque</h3>
+        <div id="storage-models-list" class="storage-list"></div>
+      </div>
+
+      <div class="drawer-footer">
+        <label class="checkbox-row">
+          <input type="checkbox" id="chk-include-runtime" />
+          <span>Supprimer aussi le moteur local (sera retéléchargé au prochain essai)</span>
+        </label>
+        <button id="btn-cleanup-all" class="btn btn-danger" type="button">
+          Tout nettoyer (Mode test sans trace)
+        </button>
+      </div>
+    </aside>
+
+    <script src="/assets/app.js"></script>
+  </body>
+</html>
