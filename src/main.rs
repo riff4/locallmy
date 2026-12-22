@@ -11,33 +11,28 @@ fn main() {
     );
 
     let hw = detect_hardware(Path::new("."));
-    println!("Système         : {} ({})", hw.os, hw.arch);
-    println!("Cœurs CPU       : {}", hw.cpu_cores);
+    println!("Système         : {} ({})", hw.os_version, hw.arch);
+    println!(
+        "CPU             : {} ({} cœurs logiques)",
+        hw.cpu_brand, hw.cpu_logical_cores
+    );
     println!("RAM totale      : {:.1} GiB", hw.total_ram_gib);
     println!("Disque libre    : {:.1} GiB", hw.free_disk_gib);
-    println!(
-        "GPU / VRAM      : {:?}{}",
-        hw.gpu_kind,
-        hw.gpu_vram_gib
-            .map(|v| format!(" ({v:.1} GiB)"))
-            .unwrap_or_default()
-    );
-    println!(
-        "Budget mémoire  : {:.1} GiB utilisables pour un modèle\n",
-        hw.effective_model_memory_gib()
-    );
+    println!("Backend         : {}", hw.recommended_backend.label_fr());
+    println!("Résumé          : {}\n", hw.machine_summary_fr());
 
     let catalog = default_catalog();
-    match recommend_models(&hw, &catalog) {
-        Ok(recommendations) => {
-            println!("Modèles compatibles pour votre machine :");
-            for rec in recommendations {
+    match recommend_models(&hw, &catalog, None) {
+        Ok(bundle) => {
+            println!("Profils recommandés pour votre machine :");
+            for rec in bundle.profiles {
                 println!(
-                    "  • [{}] {} — {:.1} Go sur disque | {}",
+                    "  • [{}] {} — {} | {} | {}",
                     rec.tier.label_fr(),
                     rec.model.display_name,
-                    rec.model.disk_size_gib,
-                    rec.estimated_speed_note
+                    rec.disk_usage_label,
+                    rec.estimated_speed_label,
+                    rec.execution_mode.label_fr()
                 );
                 println!("    {}", rec.model.summary);
             }

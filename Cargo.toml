@@ -1,6 +1,6 @@
 [package]
 name = "locallmy"
-version = "0.1.0"
+version = "0.3.0"
 edition = "2024"
 description = "Zero-jargon local open-source LLM runner that analyzes your disk space and hardware first, then lets anyone test the best fitting model in one click."
 license = "MIT"
@@ -10,3 +10,23 @@ keywords = ["llm", "ai", "local-llm", "hardware", "cli"]
 categories = ["command-line-utilities"]
 
 [dependencies]
+axum = "0.8"
+clap = { version = "4.6", features = ["derive", "env"] }
+directories = "6.0"
+flate2 = "1.1"
+futures-util = "0.3"
+hex = "0.4"
+open = "5.4"
+reqwest = { version = "0.13", features = ["json", "stream"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.11"
+sysinfo = "0.40"
+tar = "0.4"
+thiserror = "2.0"
+tokio = { version = "1.55", features = ["full"] }
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2"] }
+
+[dev-dependencies]
+tempfile = "3"
+tower = { version = "0.5", features = ["util"] }
