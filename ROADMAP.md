@@ -20,15 +20,13 @@
   - Tiroir *Gérer mon espace*, suggestions de prompts, sélecteur de ton, rendu Markdown sécurisé anti-XSS et métriques de vitesse en direct.
   - CLI complet (`ui`, `scan`, `models`, `run`, `storage`, `clean`).
 
-## Prochaines étapes
+- [x] **v0.4 — Catalogue vivant & benchmark réel**
+  - Manifeste JSON distant (`catalog.json`) mis à jour sans réinstaller l'application (`POST /api/catalog/refresh`, `locallmy catalog-refresh`).
+  - Mini-benchmark réel de vitesse (tokens/sec & temps au premier token TTFT) pour calibrer les estimations (`src/benchmark.rs`, `POST /api/benchmark`, `locallmy benchmark`).
+  - Comparaison côte-à-côte de deux modèles locaux en streaming (`POST /api/compare`).
+  - Support optionnel d'Ollama s'il est déjà installé (`src/ollama.rs`, `ollama:<modèle>`).
 
-- [ ] **v0.4 — Catalogue vivant & benchmark réel**
-  - Manifeste JSON distant mis à jour sans réinstaller l'application.
-  - Mini-benchmark réel de vitesse (tokens/sec & temps au premier token) pour calibrer les estimations.
-  - Comparaison côte-à-côte de deux modèles locaux.
-  - Support optionnel d'Ollama s'il est déjà installé.
-
-- [ ] **v1.0 — Distribution grand public**
-  - Binaires signés et installeurs natifs (`.dmg`, `.exe`, `.AppImage`), ou empaquetage Tauri.
-  - Mise à jour automatique, traduction FR/EN complète.
-  - Mode *« Mes documents »* (RAG local privé sur PDF/Markdown).
+- [x] **v1.0 — Distribution grand public**
+  - Packaging natif multi-plateforme (`.dmg`, `.exe` autonome + installeur Inno Setup, `.AppImage`) et workflow CI de release avec empreintes `SHA256SUMS.txt`.
+  - Mise à jour automatique vérifiée (`src/updater.rs`, `locallmy update --apply`) et traduction FR/EN complète de l'interface Web.
+  - Mode *« Mes documents »* (RAG local privé sur PDF, Markdown, texte et code via BM25 — `src/rag.rs`).

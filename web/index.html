@@ -12,42 +12,60 @@
         <div class="brand">
           <div class="brand-mark" aria-hidden="true">L</div>
           <div>
-            <div class="brand-name">locallmy</div>
-            <div class="brand-tag">100 % local · Hors-ligne · Privé</div>
+            <div class="brand-title-row">
+              <div class="brand-name">locallmy</div>
+              <span class="pill pill-subtle pill-xs" id="top-version">v1.0.0</span>
+            </div>
+            <div class="brand-tag" data-i18n="brand.tag">100 % local · Hors-ligne · Privé</div>
           </div>
         </div>
 
         <div class="topbar-metrics">
-          <div class="mini-metric" title="Mémoire utilisable pour le modèle">
-            <span class="mini-label">Mémoire IA</span>
+          <div class="mini-metric" data-i18n-title="top.mem_title" title="Mémoire utilisable pour le modèle">
+            <span class="mini-label" data-i18n="top.mem_label">Mémoire IA</span>
             <strong id="top-mem">—</strong>
           </div>
-          <div class="mini-metric" title="Espace disque libre">
-            <span class="mini-label">Disque libre</span>
+          <div class="mini-metric" data-i18n-title="top.disk_title" title="Espace disque libre">
+            <span class="mini-label" data-i18n="top.disk_label">Disque libre</span>
             <strong id="top-disk">—</strong>
           </div>
-          <button id="btn-open-storage" class="btn btn-secondary btn-sm" type="button">
+          <button id="btn-lang-toggle" class="btn btn-secondary btn-sm lang-btn" type="button" title="FR / EN">
+            FR / EN
+          </button>
+          <button id="btn-open-storage" class="btn btn-secondary btn-sm" type="button" data-i18n="top.manage_space">
             Gérer mon espace
           </button>
         </div>
       </div>
     </header>
 
+    <div id="update-banner" class="update-banner hidden" role="status">
+      <span id="update-banner-text"></span>
+      <div class="update-banner-actions">
+        <button id="btn-banner-apply-update" class="btn btn-primary btn-sm" type="button" data-i18n="update.install">
+          Installer
+        </button>
+        <button id="btn-banner-dismiss" class="btn btn-secondary btn-sm" type="button" data-i18n-aria="aria.close" aria-label="Fermer">
+          ✕
+        </button>
+      </div>
+    </div>
+
     <main class="container">
-      <nav class="stepper" aria-label="Parcours guidé">
+      <nav class="stepper" data-i18n-aria="aria.stepper" aria-label="Parcours guidé">
         <button class="step-item active" data-step="1" type="button">
           <span class="step-num">1</span>
-          <span class="step-title">Analyse du PC</span>
+          <span class="step-title" data-i18n="step.1">Analyse du PC</span>
         </button>
         <div class="step-line" aria-hidden="true"></div>
         <button class="step-item" data-step="2" type="button">
           <span class="step-num">2</span>
-          <span class="step-title">Choix par usage</span>
+          <span class="step-title" data-i18n="step.2">Choix par usage</span>
         </button>
         <div class="step-line" aria-hidden="true"></div>
         <button class="step-item" data-step="3" type="button">
           <span class="step-num">3</span>
-          <span class="step-title">Chat local privé</span>
+          <span class="step-title" data-i18n="step.3">Chat local privé</span>
         </button>
       </nav>
 
@@ -56,19 +74,19 @@
       <!-- STEP 1: HARDWARE ANALYSIS -->
       <section id="step-1" class="panel active">
         <div class="hero">
-          <h1>Vérifions ce que votre ordinateur peut faire tourner</h1>
-          <p class="subtitle">
+          <h1 data-i18n="hw.title">Vérifions ce que votre ordinateur peut faire tourner</h1>
+          <p class="subtitle" data-i18n="hw.subtitle">
             Aucune connaissance technique nécessaire : locallmy mesure votre mémoire et votre espace disque libre avant de vous proposer les meilleurs modèles open-source compatibles.
           </p>
         </div>
 
-        <div id="hw-verdict" class="verdict-banner">
+        <div id="hw-verdict" class="verdict-banner" data-i18n="hw.analyzing">
           Analyse en cours…
         </div>
 
         <div class="grid-3">
           <article class="metric-card">
-            <div class="card-kicker">Mémoire utilisable</div>
+            <div class="card-kicker" data-i18n="hw.mem_kicker">Mémoire utilisable</div>
             <div class="card-value" id="hw-mem-usable">—</div>
             <div class="card-detail" id="hw-mem-detail">—</div>
             <div class="progress-track">
@@ -77,7 +95,7 @@
           </article>
 
           <article class="metric-card">
-            <div class="card-kicker">Espace disque libre</div>
+            <div class="card-kicker" data-i18n="hw.disk_kicker">Espace disque libre</div>
             <div class="card-value" id="hw-disk-free">—</div>
             <div class="card-detail" id="hw-disk-detail">Marge de sécurité de 2 Go préservée</div>
             <div class="progress-track">
@@ -86,7 +104,7 @@
           </article>
 
           <article class="metric-card">
-            <div class="card-kicker">Puissance & accélération</div>
+            <div class="card-kicker" data-i18n="hw.accel_kicker">Puissance & accélération</div>
             <div class="card-value card-value-sm" id="hw-accel-name">—</div>
             <div class="card-detail" id="hw-cpu-detail">—</div>
             <span class="pill" id="hw-backend-badge">—</span>
@@ -94,10 +112,10 @@
         </div>
 
         <div class="panel-actions">
-          <button id="btn-refresh-hw" class="btn btn-secondary" type="button">
+          <button id="btn-refresh-hw" class="btn btn-secondary" type="button" data-i18n="hw.refresh">
             Réanalyser mon PC
           </button>
-          <button id="btn-goto-step-2" class="btn btn-primary" type="button">
+          <button id="btn-goto-step-2" class="btn btn-primary" type="button" data-i18n="hw.next">
             Choisir un modèle →
           </button>
         </div>
@@ -106,25 +124,48 @@
       <!-- STEP 2: USE CASE & MODEL SELECTION -->
       <section id="step-2" class="panel">
         <div class="hero">
-          <h1>Quel usage voulez-vous tester ?</h1>
-          <p class="subtitle">
+          <h1 data-i18n="models.title">Quel usage voulez-vous tester ?</h1>
+          <p class="subtitle" data-i18n="models.subtitle">
             Choisissez simplement votre besoin. Les tailles disque et vitesses affichées sont adaptées à votre machine.
           </p>
         </div>
 
-        <div class="usecase-tabs" role="tablist" aria-label="Usage souhaité">
+        <div class="catalog-bar">
+          <div class="small muted" id="catalog-meta-label">—</div>
+          <div class="catalog-bar-actions">
+            <span class="pill pill-success hidden" id="calibration-pill">—</span>
+            <button id="btn-refresh-catalog" class="btn btn-secondary btn-sm" type="button" data-i18n="catalog.refresh">
+              Actualiser le catalogue
+            </button>
+          </div>
+        </div>
+
+        <div class="usecase-tabs" role="tablist" data-i18n-aria="aria.usecase" aria-label="Usage souhaité">
           <button class="tab active" data-usecase="general_chat" role="tab" type="button">
-            <strong>Discussion & rédaction</strong>
-            <span>E-mails, questions, idées en français</span>
+            <strong data-i18n="uc.chat.title">Discussion & rédaction</strong>
+            <span data-i18n="uc.chat.desc">E-mails, questions, idées en français</span>
           </button>
           <button class="tab" data-usecase="coding" role="tab" type="button">
-            <strong>Code & développement</strong>
-            <span>Scripts, debug, explication de code</span>
+            <strong data-i18n="uc.code.title">Code & développement</strong>
+            <span data-i18n="uc.code.desc">Scripts, debug, explication de code</span>
           </button>
           <button class="tab" data-usecase="document_summary" role="tab" type="button">
-            <strong>Analyser & résumer</strong>
-            <span>Comptes rendus, synthèses privées</span>
+            <strong data-i18n="uc.docs.title">Analyser & résumer</strong>
+            <span data-i18n="uc.docs.desc">Comptes rendus, synthèses privées</span>
           </button>
+        </div>
+
+        <div id="ollama-section" class="ollama-strip hidden">
+          <div class="ollama-header">
+            <div>
+              <strong data-i18n="ollama.title">Modèles Ollama détectés sur ce PC</strong>
+              <span class="small muted" id="ollama-version-label"></span>
+            </div>
+            <button id="btn-refresh-ollama" class="btn btn-secondary btn-sm" type="button" data-i18n="ollama.refresh">
+              Actualiser
+            </button>
+          </div>
+          <div id="ollama-models-list" class="ollama-grid"></div>
         </div>
 
         <div id="compat-error" class="verdict-banner verdict-error hidden"></div>
@@ -132,7 +173,7 @@
         <div id="profiles-grid" class="grid-3 profiles-grid"></div>
 
         <div class="all-models-wrap">
-          <button id="btn-toggle-all" class="link-btn" type="button">
+          <button id="btn-toggle-all" class="link-btn" type="button" data-i18n="models.show_all">
             Voir tous les autres modèles compatibles
           </button>
           <div id="all-models-list" class="all-models-list hidden"></div>
@@ -145,16 +186,16 @@
               <h2 id="prep-title">Préparation du modèle…</h2>
               <p id="prep-message" class="muted">Initialisation…</p>
             </div>
-            <button id="btn-cancel-job" class="btn btn-secondary btn-sm" type="button">
+            <button id="btn-cancel-job" class="btn btn-secondary btn-sm" type="button" data-i18n="prep.cancel">
               Annuler
             </button>
           </div>
 
           <div class="prep-steps">
-            <div class="prep-step" data-phase="engine">1. Moteur local</div>
-            <div class="prep-step" data-phase="download">2. Téléchargement</div>
-            <div class="prep-step" data-phase="verify">3. Vérification SHA-256</div>
-            <div class="prep-step" data-phase="start">4. Démarrage</div>
+            <div class="prep-step" data-phase="engine" data-i18n="prep.s1">1. Moteur local</div>
+            <div class="prep-step" data-phase="download" data-i18n="prep.s2">2. Téléchargement</div>
+            <div class="prep-step" data-phase="verify" data-i18n="prep.s3">3. Vérification SHA-256</div>
+            <div class="prep-step" data-phase="start" data-i18n="prep.s4">4. Démarrage</div>
           </div>
 
           <div class="progress-track progress-lg">
@@ -167,108 +208,217 @@
         </div>
       </section>
 
-      <!-- STEP 3: LOCAL STREAMING CHAT -->
+      <!-- STEP 3: LOCAL STREAMING CHAT & COMPARISON -->
       <section id="step-3" class="panel">
-        <div class="chat-header">
-          <div>
-            <div class="chat-model-row">
-              <span class="status-dot" id="chat-status-dot"></span>
-              <strong id="chat-model-name">Aucun modèle démarré</strong>
-              <span class="pill pill-subtle" id="chat-backend-pill">—</span>
-            </div>
-            <p class="muted small" id="chat-model-meta">
-              Vos messages ne quittent jamais votre ordinateur.
-            </p>
-          </div>
-          <div class="chat-actions">
-            <button id="btn-new-chat" class="btn btn-secondary btn-sm" type="button">
-              Nouvelle discussion
-            </button>
-            <button id="btn-change-model" class="btn btn-secondary btn-sm" type="button">
-              Changer de modèle
-            </button>
-            <button id="btn-stop-session" class="btn btn-secondary btn-sm" type="button">
-              Arrêter le moteur
-            </button>
-            <button id="btn-delete-active" class="btn btn-danger-outline btn-sm" type="button">
-              Supprimer ce modèle
-            </button>
-          </div>
+        <div class="mode-switcher" role="tablist">
+          <button class="mode-btn active" id="btn-mode-chat" type="button" data-i18n="mode.chat">
+            Chat privé
+          </button>
+          <button class="mode-btn" id="btn-mode-compare" type="button" data-i18n="mode.compare">
+            Comparer 2 modèles
+          </button>
         </div>
 
-        <div id="chat-empty-state" class="chat-empty">
-          <h2>Prêt à discuter hors-ligne</h2>
-          <p class="muted">Essayez l'une de ces idées ou écrivez votre propre question :</p>
-          <div id="starter-prompts" class="starter-prompts"></div>
+        <!-- CHAT VIEW -->
+        <div id="chat-view">
+          <div class="chat-header">
+            <div>
+              <div class="chat-model-row">
+                <span class="status-dot" id="chat-status-dot"></span>
+                <strong id="chat-model-name">Aucun modèle démarré</strong>
+                <span class="pill pill-subtle" id="chat-backend-pill">—</span>
+              </div>
+              <p class="muted small" id="chat-model-meta">
+                Vos messages ne quittent jamais votre ordinateur.
+              </p>
+            </div>
+            <div class="chat-actions">
+              <button id="btn-run-benchmark" class="btn btn-secondary btn-sm" type="button" data-i18n="bench.run">
+                Mini-benchmark
+              </button>
+              <button id="btn-new-chat" class="btn btn-secondary btn-sm" type="button" data-i18n="chat.new">
+                Nouvelle discussion
+              </button>
+              <button id="btn-change-model" class="btn btn-secondary btn-sm" type="button" data-i18n="chat.change">
+                Changer de modèle
+              </button>
+              <button id="btn-stop-session" class="btn btn-secondary btn-sm" type="button" data-i18n="chat.stop">
+                Arrêter le moteur
+              </button>
+              <button id="btn-delete-active" class="btn btn-danger-outline btn-sm" type="button" data-i18n="chat.delete">
+                Supprimer ce modèle
+              </button>
+            </div>
+          </div>
+
+          <div id="benchmark-strip" class="benchmark-strip hidden"></div>
+
+          <div id="chat-empty-state" class="chat-empty">
+            <h2 data-i18n="chat.empty_title">Prêt à discuter hors-ligne</h2>
+            <p class="muted" data-i18n="chat.empty_sub">Essayez l'une de ces idées ou écrivez votre propre question :</p>
+            <div id="starter-prompts" class="starter-prompts"></div>
+          </div>
+
+          <div id="chat-messages" class="chat-messages" aria-live="polite"></div>
+
+          <!-- PRIVATE RAG DOCUMENTS BAR -->
+          <div class="rag-bar" id="rag-dropzone">
+            <div class="rag-bar-top">
+              <label class="checkbox-row rag-toggle">
+                <input type="checkbox" id="chk-use-docs" />
+                <strong data-i18n="rag.title">Mes documents (RAG privé)</strong>
+                <span class="small muted" id="rag-count-label"></span>
+              </label>
+              <div class="rag-upload-controls">
+                <input type="file" id="rag-file-input" accept=".pdf,.md,.markdown,.txt,.csv,.json,.toml,.yaml,.yml,.rs,.py,.js,.ts,.html,.css" class="hidden" />
+                <button type="button" id="btn-upload-doc" class="btn btn-secondary btn-sm" data-i18n="rag.add">
+                  + Ajouter PDF / Markdown
+                </button>
+              </div>
+            </div>
+            <div id="rag-docs-list" class="rag-chips"></div>
+          </div>
+
+          <form id="chat-form" class="chat-composer">
+            <textarea
+              id="chat-input"
+              rows="2"
+              data-i18n-placeholder="chat.placeholder"
+              placeholder="Écrivez votre message (Entrée pour envoyer, Maj+Entrée pour une ligne)…"
+              required
+            ></textarea>
+            <div class="composer-bar">
+              <div class="tone-group" role="group" data-i18n-aria="aria.tone" aria-label="Style de réponse">
+                <span class="small muted" data-i18n="chat.tone_label">Ton :</span>
+                <button type="button" class="tone-btn" data-tone="precise" data-i18n="tone.precise">Précis</button>
+                <button type="button" class="tone-btn active" data-tone="balanced" data-i18n="tone.balanced">Équilibré</button>
+                <button type="button" class="tone-btn" data-tone="creative" data-i18n="tone.creative">Créatif</button>
+              </div>
+              <button id="btn-send-chat" class="btn btn-primary" type="submit" data-i18n="chat.send">
+                Envoyer
+              </button>
+            </div>
+          </form>
         </div>
 
-        <div id="chat-messages" class="chat-messages" aria-live="polite"></div>
-
-        <form id="chat-form" class="chat-composer">
-          <textarea
-            id="chat-input"
-            rows="2"
-            placeholder="Écrivez votre message (Entrée pour envoyer, Maj+Entrée pour une ligne)…"
-            required
-          ></textarea>
-          <div class="composer-bar">
-            <div class="tone-group" role="group" aria-label="Style de réponse">
-              <span class="small muted">Ton :</span>
-              <button type="button" class="tone-btn" data-tone="precise">Précis</button>
-              <button type="button" class="tone-btn active" data-tone="balanced">Équilibré</button>
-              <button type="button" class="tone-btn" data-tone="creative">Créatif</button>
+        <!-- COMPARE VIEW -->
+        <div id="compare-view" class="hidden">
+          <div class="compare-controls">
+            <div class="compare-selects">
+              <label class="compare-field">
+                <span class="small muted" data-i18n="compare.model_a">Modèle A</span>
+                <select id="compare-model-a" class="select-input"></select>
+              </label>
+              <label class="compare-field">
+                <span class="small muted" data-i18n="compare.model_b">Modèle B</span>
+                <select id="compare-model-b" class="select-input"></select>
+              </label>
             </div>
-            <button id="btn-send-chat" class="btn btn-primary" type="submit">
-              Envoyer
-            </button>
+            <div id="compare-hint" class="small muted hidden" data-i18n="compare.need_two">
+              Installez au moins 2 modèles (ou démarrez Ollama) pour comparer leurs réponses côte à côte.
+            </div>
+            <form id="compare-form" class="chat-composer">
+              <textarea
+                id="compare-input"
+                rows="2"
+                data-i18n-placeholder="compare.placeholder"
+                placeholder="Posez une question unique aux deux modèles…"
+                required
+              ></textarea>
+              <div class="composer-bar">
+                <label class="checkbox-row">
+                  <input type="checkbox" id="chk-compare-docs" />
+                  <span data-i18n="rag.use_docs">Utiliser mes documents</span>
+                </label>
+                <button id="btn-run-compare" class="btn btn-primary" type="submit" data-i18n="compare.run">
+                  Comparer côte à côte
+                </button>
+              </div>
+            </form>
           </div>
-        </form>
+
+          <div class="compare-grid">
+            <article class="compare-card">
+              <div class="compare-card-head">
+                <strong id="compare-title-a" data-i18n="compare.model_a">Modèle A</strong>
+                <span class="pill pill-subtle" id="compare-status-a">—</span>
+              </div>
+              <div id="compare-output-a" class="compare-output muted">—</div>
+              <div id="compare-stats-a" class="small muted compare-stats"></div>
+            </article>
+            <article class="compare-card">
+              <div class="compare-card-head">
+                <strong id="compare-title-b" data-i18n="compare.model_b">Modèle B</strong>
+                <span class="pill pill-subtle" id="compare-status-b">—</span>
+              </div>
+              <div id="compare-output-b" class="compare-output muted">—</div>
+              <div id="compare-stats-b" class="small muted compare-stats"></div>
+            </article>
+          </div>
+        </div>
       </section>
     </main>
 
-    <!-- STORAGE DRAWER -->
+    <!-- STORAGE & SETTINGS DRAWER -->
     <div id="storage-backdrop" class="backdrop hidden"></div>
-    <aside id="storage-drawer" class="drawer hidden" aria-label="Gestion de l'espace disque">
+    <aside id="storage-drawer" class="drawer hidden" data-i18n-aria="aria.storage" aria-label="Gestion de l'espace disque">
       <div class="drawer-header">
         <div>
-          <h2>Gérer mon espace</h2>
+          <h2 data-i18n="drawer.title">Gérer mon espace</h2>
           <p class="muted small" id="storage-dir-label">—</p>
         </div>
-        <button id="btn-close-storage" class="btn btn-secondary btn-sm" type="button" aria-label="Fermer">
+        <button id="btn-close-storage" class="btn btn-secondary btn-sm" type="button" data-i18n-aria="aria.close" aria-label="Fermer">
           ✕
         </button>
       </div>
 
       <div class="drawer-summary">
         <div class="summary-row">
-          <span>Modèles installés</span>
+          <span data-i18n="drawer.models">Modèles installés</span>
           <strong id="storage-models-size">0 Mo</strong>
         </div>
         <div class="summary-row">
-          <span>Téléchargements partiels</span>
+          <span data-i18n="drawer.partials">Téléchargements partiels</span>
           <strong id="storage-partial-size">0 Mo</strong>
         </div>
         <div class="summary-row">
-          <span>Moteur local (llama.cpp)</span>
+          <span data-i18n="drawer.runtime">Moteur local (llama.cpp)</span>
           <strong id="storage-runtime-size">0 Mo</strong>
         </div>
+        <div class="summary-row">
+          <span data-i18n="drawer.docs">Documents RAG locaux</span>
+          <strong id="storage-docs-size">0 Mo</strong>
+        </div>
         <div class="summary-row summary-total">
-          <span>Total utilisé par locallmy</span>
+          <span data-i18n="drawer.total">Total utilisé par locallmy</span>
           <strong id="storage-total-size">0 Mo</strong>
         </div>
       </div>
 
       <div class="drawer-section">
-        <h3>Modèles présents sur le disque</h3>
+        <h3 data-i18n="drawer.present">Modèles présents sur le disque</h3>
         <div id="storage-models-list" class="storage-list"></div>
+      </div>
+
+      <div class="drawer-update-box">
+        <div class="summary-row">
+          <strong data-i18n="update.title">Mises à jour</strong>
+          <button id="btn-check-update" class="btn btn-secondary btn-sm" type="button" data-i18n="update.check">
+            Vérifier
+          </button>
+        </div>
+        <p id="update-status-text" class="small muted"></p>
+        <button id="btn-apply-update" class="btn btn-primary btn-sm hidden" type="button" data-i18n="update.install">
+          Installer la mise à jour
+        </button>
       </div>
 
       <div class="drawer-footer">
         <label class="checkbox-row">
           <input type="checkbox" id="chk-include-runtime" />
-          <span>Supprimer aussi le moteur local (sera retéléchargé au prochain essai)</span>
+          <span data-i18n="drawer.include_runtime">Supprimer aussi le moteur local (sera retéléchargé au prochain essai)</span>
         </label>
-        <button id="btn-cleanup-all" class="btn btn-danger" type="button">
+        <button id="btn-cleanup-all" class="btn btn-danger" type="button" data-i18n="drawer.cleanup_all">
           Tout nettoyer (Mode test sans trace)
         </button>
       </div>

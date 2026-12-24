@@ -1,6 +1,6 @@
 [package]
 name = "locallmy"
-version = "0.3.0"
+version = "1.0.0"
 edition = "2024"
 description = "Zero-jargon local open-source LLM runner that analyzes your disk space and hardware first, then lets anyone test the best fitting model in one click."
 license = "MIT"
@@ -11,13 +11,14 @@ categories = ["command-line-utilities"]
 
 [dependencies]
 axum = "0.8"
+base64 = "0.22"
 clap = { version = "4.6", features = ["derive", "env"] }
 directories = "6.0"
 flate2 = "1.1"
 futures-util = "0.3"
 hex = "0.4"
+lopdf = "0.35"
 open = "5.4"
-reqwest = { version = "0.13", features = ["json", "stream"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.11"
@@ -27,6 +28,17 @@ thiserror = "2.0"
 tokio = { version = "1.55", features = ["full"] }
 zip = { version = "9.10", default-features = false, features = ["deflate-flate2"] }
 
+[target.'cfg(windows)'.dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "json", "stream", "http2", "charset", "system-proxy"] }
+
+[target.'cfg(not(windows))'.dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["default-tls", "json", "stream", "http2", "charset", "system-proxy"] }
+
 [dev-dependencies]
 tempfile = "3"
 tower = { version = "0.5", features = ["util"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

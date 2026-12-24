@@ -71,11 +71,23 @@ pub struct SelectedRuntimePlan {
     pub companion_cudart: Option<GitHubAsset>,
 }
 
-/// Public snapshot of a currently running local `llama-server` instance.
+/// Backend provider serving the active local chat session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionProvider {
+    #[default]
+    LlamaCpp,
+    Ollama,
+}
+
+/// Public snapshot of a currently running local inference session.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ActiveSessionInfo {
+    #[serde(default)]
+    pub provider: SessionProvider,
     pub model_id: String,
     pub model_name: String,
+    pub base_url: String,
     pub port: u16,
     pub pid: u32,
     pub backend: ComputeBackend,
@@ -96,18 +108,22 @@ impl Drop for RunningServer {
     }
 }
 
-/// Supervises at most one local `llama-server` child process at a time.
+/// Supervises at most one local `llama-server` child process or virtual Ollama session at a time.
 #[derive(Default)]
 pub struct RuntimeManager {
     active: Option<RunningServer>,
+    external: Option<ActiveSessionInfo>,
 }
 
 impl RuntimeManager {
     pub fn new() -> Self {
-        Self { active: None }
+        Self {
+            active: None,
+            external: None,
+        }
     }
 
-    /// Returns metadata for the active session if the child process is still alive.
+    /// Returns metadata for the active session if the child process is still alive (or Ollama is selected).
     pub fn active_session(&mut self) -> Option<ActiveSessionInfo> {
         if let Some(server) = &mut self.active {
             match server.child.try_wait() {
@@ -117,15 +133,51 @@ impl RuntimeManager {
                 }
             }
         }
-        None
+        self.external.clone()
     }
 
-    /// Stops any running `llama-server` process and waits for it to exit cleanly.
+    /// Stops any running `llama-server` process or clears any active Ollama session.
     pub async fn stop(&mut self) {
         if let Some(mut server) = self.active.take() {
             let _ = server.child.kill().await;
             let _ = server.child.wait().await;
         }
+        self.external = None;
+    }
+
+    /// Switches the active session to a model served by a local Ollama daemon.
+    pub async fn activate_ollama_session(
+        &mut self,
+        base_url: &str,
+        model_name: &str,
+        backend: ComputeBackend,
+    ) -> ActiveSessionInfo {
+        self.stop().await;
+        let normalized_url = base_url.trim_end_matches('/').to_string();
+        let port = normalized_url
+            .rsplit(':')
+            .next()
+            .and_then(|s| s.parse::<u16>().ok())
+            .unwrap_or(11434);
+        let started_at_unix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+
+        let info = ActiveSessionInfo {
+            provider: SessionProvider::Ollama,
+            model_id: model_name.to_string(),
+            model_name: format!("{model_name} (Ollama)"),
+            base_url: normalized_url,
+            port,
+            pid: 0,
+            backend,
+            ctx_size: 8192,
+            gpu_layers: 0,
+            started_at_unix,
+        };
+        self.external = Some(info.clone());
+        info
     }
 
     /// Starts `llama-server` for `model` on an ephemeral `127.0.0.1` port and waits for `/health`.
@@ -201,8 +253,10 @@ impl RuntimeManager {
             .unwrap_or(0);
 
         let info = ActiveSessionInfo {
+            provider: SessionProvider::LlamaCpp,
             model_id: model.id.clone(),
             model_name: model.display_name.clone(),
+            base_url: format!("http://127.0.0.1:{port}"),
             port,
             pid,
             backend: hardware.recommended_backend,
@@ -331,6 +385,7 @@ where
         total_bytes: None,
         percent: 0.0,
         speed_bytes_per_sec: 0.0,
+        eta_seconds: None,
         message: "Recherche du moteur local llama.cpp compatible…".to_string(),
     });
 
@@ -401,6 +456,7 @@ where
         total_bytes: Some(plan.primary.size),
         percent: 100.0,
         speed_bytes_per_sec: 0.0,
+        eta_seconds: None,
         message: "Installation du moteur local…".to_string(),
     });
 

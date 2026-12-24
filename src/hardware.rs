@@ -338,7 +338,23 @@ fn existing_canonical_ancestor(path: &Path) -> PathBuf {
         }
     }
 
-    fs::canonicalize(&candidate).unwrap_or(candidate)
+    let canonical = fs::canonicalize(&candidate).unwrap_or(candidate);
+    strip_windows_verbatim_prefix(canonical)
+}
+
+fn strip_windows_verbatim_prefix(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(raw) = path.to_str() {
+            if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+                return PathBuf::from(format!(r"\\{unc}"));
+            }
+            if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+                return PathBuf::from(stripped);
+            }
+        }
+    }
+    path
 }
 
 fn detect_disk_space_gib(storage_path: &Path) -> (f64, f64) {

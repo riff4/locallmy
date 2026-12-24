@@ -62,6 +62,7 @@ pub struct Recommendation {
     pub fit_score: u8,
     pub recommended_gpu_layers: u32,
     pub recommended_ctx: u32,
+    pub is_calibrated: bool,
 }
 
 /// Reason why no model from the catalog could be recommended.
@@ -91,6 +92,16 @@ pub fn evaluate_model(
     model: &ModelEntry,
     use_case: Option<UseCase>,
 ) -> Option<Recommendation> {
+    evaluate_model_calibrated(hardware, model, use_case, 1.0)
+}
+
+/// Evaluates a single model entry using a live benchmark calibration factor.
+pub fn evaluate_model_calibrated(
+    hardware: &HardwareProfile,
+    model: &ModelEntry,
+    use_case: Option<UseCase>,
+    calibration_factor: f64,
+) -> Option<Recommendation> {
     let effective_mem = hardware.effective_model_memory_gib();
     let hybrid_mem = hardware.hybrid_memory_gib();
 
@@ -108,7 +119,11 @@ pub fn evaluate_model(
             return None;
         };
 
-    let tps = hardware.estimate_tokens_per_sec(model.active_weight_gib(), full_gpu, hybrid_offload);
+    let factor = calibration_factor.clamp(0.25, 4.0);
+    let is_calibrated = (factor - 1.0).abs() > 0.02;
+    let base_tps =
+        hardware.estimate_tokens_per_sec(model.active_weight_gib(), full_gpu, hybrid_offload);
+    let tps = (base_tps * factor).clamp(0.8, 250.0);
     let wps = (tps * 0.75).max(0.6);
 
     let speed_qual = match wps {
@@ -152,6 +167,7 @@ pub fn evaluate_model(
         fit_score,
         recommended_gpu_layers,
         recommended_ctx: model.recommended_ctx,
+        is_calibrated,
     })
 }
 
@@ -160,6 +176,16 @@ pub fn recommend_models(
     hardware: &HardwareProfile,
     catalog: &[ModelEntry],
     use_case: Option<UseCase>,
+) -> Result<RecommendationBundle, CompatibilityIssue> {
+    recommend_models_calibrated(hardware, catalog, use_case, 1.0)
+}
+
+/// Selects and ranks compatible models using a live benchmark calibration factor.
+pub fn recommend_models_calibrated(
+    hardware: &HardwareProfile,
+    catalog: &[ModelEntry],
+    use_case: Option<UseCase>,
+    calibration_factor: f64,
 ) -> Result<RecommendationBundle, CompatibilityIssue> {
     let required_overhead = DISK_SAFETY_MARGIN_GIB + RUNTIME_OVERHEAD_GIB;
     let usable_disk = (hardware.free_disk_gib - required_overhead).max(0.0);
@@ -176,7 +202,7 @@ pub fn recommend_models(
     let mut disk_and_mem_ok: Vec<Recommendation> = catalog
         .iter()
         .filter(|m| m.disk_size_gib <= usable_disk)
-        .filter_map(|m| evaluate_model(hardware, m, use_case))
+        .filter_map(|m| evaluate_model_calibrated(hardware, m, use_case, calibration_factor))
         .collect();
 
     if disk_and_mem_ok.is_empty() {
@@ -406,5 +432,19 @@ mod tests {
                 .iter()
                 .any(|r| r.model.id == "qwen3.8-27b")
         );
+    }
+
+    #[test]
+    fn applies_calibration_factor_to_speed_estimates() {
+        let hw = sample_hardware(16.0, 80.0, GpuKind::None, None, ComputeBackend::Cpu, 38.0);
+        let catalog = default_catalog();
+        let model = &catalog[0];
+
+        let baseline = evaluate_model(&hw, model, None).unwrap();
+        let faster = evaluate_model_calibrated(&hw, model, None, 1.5).unwrap();
+        assert!(!baseline.is_calibrated);
+        assert!(faster.is_calibrated);
+        assert!(faster.estimated_tokens_per_sec > baseline.estimated_tokens_per_sec);
+        assert!(faster.estimated_words_per_sec > baseline.estimated_words_per_sec);
     }
 }

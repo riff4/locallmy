@@ -13,7 +13,10 @@ use crate::hardware::ComputeBackend;
 const MODELS_DIR_NAME: &str = "models";
 const RUNTIME_DIR_NAME: &str = "runtime";
 const TMP_DIR_NAME: &str = "tmp";
+const DOCUMENTS_DIR_NAME: &str = "documents";
 const RUNTIME_METADATA_FILE: &str = "metadata.json";
+const CATALOG_CACHE_FILE: &str = "catalog_cache.json";
+const BENCHMARKS_FILE: &str = "benchmarks.json";
 
 /// Metadata for a GGUF model file stored locally.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -44,6 +47,7 @@ pub struct StorageSummary {
     pub partial_bytes: u64,
     pub runtime_bytes: u64,
     pub tmp_bytes: u64,
+    pub documents_bytes: u64,
     pub total_bytes: u64,
     pub free_disk_gib: f64,
     pub installed_models: Vec<InstalledModel>,
@@ -96,6 +100,18 @@ impl StorageManager {
         self.root.join(TMP_DIR_NAME)
     }
 
+    pub fn documents_dir(&self) -> PathBuf {
+        self.root.join(DOCUMENTS_DIR_NAME)
+    }
+
+    pub fn catalog_cache_path(&self) -> PathBuf {
+        self.root.join(CATALOG_CACHE_FILE)
+    }
+
+    pub fn benchmarks_path(&self) -> PathBuf {
+        self.root.join(BENCHMARKS_FILE)
+    }
+
     fn runtime_metadata_path(&self) -> PathBuf {
         self.runtime_dir().join(RUNTIME_METADATA_FILE)
     }
@@ -104,6 +120,7 @@ impl StorageManager {
         fs::create_dir_all(self.models_dir())?;
         fs::create_dir_all(self.runtime_dir())?;
         fs::create_dir_all(self.tmp_dir())?;
+        fs::create_dir_all(self.documents_dir())?;
         Ok(())
     }
 
@@ -255,6 +272,12 @@ impl StorageManager {
             fs::remove_dir_all(&tmp_dir)?;
         }
 
+        let documents_dir = self.documents_dir();
+        if documents_dir.exists() {
+            freed += dir_size_bytes(&documents_dir);
+            fs::remove_dir_all(&documents_dir)?;
+        }
+
         if include_runtime {
             freed += self.delete_runtime()?;
         }
@@ -278,7 +301,9 @@ impl StorageManager {
             .sum();
         let runtime_bytes = dir_size_bytes(&self.runtime_dir());
         let tmp_bytes = dir_size_bytes(&self.tmp_dir());
-        let total_bytes = models_bytes + partial_bytes + runtime_bytes + tmp_bytes;
+        let documents_bytes = dir_size_bytes(&self.documents_dir());
+        let total_bytes =
+            models_bytes + partial_bytes + runtime_bytes + tmp_bytes + documents_bytes;
         let runtime = self.installed_runtime()?;
 
         Ok(StorageSummary {
@@ -287,6 +312,7 @@ impl StorageManager {
             partial_bytes,
             runtime_bytes,
             tmp_bytes,
+            documents_bytes,
             total_bytes,
             free_disk_gib,
             installed_models,

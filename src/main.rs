@@ -7,14 +7,27 @@ use futures_util::StreamExt;
 use reqwest::Client;
 use serde_json::json;
 
-use locallmy::catalog::{UseCase, default_catalog, find_model_by_id};
-use locallmy::downloader::download_file_resumable;
+use locallmy::benchmark::{
+    load_calibration, parse_openai_sse_delta, record_benchmark, run_live_benchmark,
+    save_calibration,
+};
+use locallmy::catalog::{
+    DEFAULT_CATALOG_MANIFEST_URL, UseCase, find_model_by_id, load_catalog_with_cache,
+    refresh_remote_catalog,
+};
+use locallmy::downloader::{download_file_resumable, format_eta_fr};
 use locallmy::error::{LocallmyError, Result};
 use locallmy::hardware::{ComputeBackend, detect_hardware};
-use locallmy::recommender::{CompatibilityIssue, evaluate_model, recommend_models};
+use locallmy::ollama::{
+    normalize_ollama_url, parse_ollama_model_id, probe_ollama, resolve_ollama_url,
+};
+use locallmy::recommender::{
+    CompatibilityIssue, evaluate_model_calibrated, recommend_models_calibrated,
+};
 use locallmy::runtime::{RuntimeManager, ensure_runtime_installed};
-use locallmy::server::{AppState, parse_openai_sse_delta, serve};
+use locallmy::server::{AppState, serve};
 use locallmy::storage::StorageManager;
+use locallmy::updater::{apply_update, check_for_update, cleanup_old_binary_on_startup};
 
 const DEFAULT_UI_PORT: u16 = 4141;
 const MODEL_DISK_MARGIN_BYTES: u64 = 512 * 1024 * 1024;
@@ -38,6 +51,14 @@ struct Cli {
     #[arg(long, global = true, env = "LOCALLMY_LLAMA_SERVER")]
     llama_server_path: Option<PathBuf>,
 
+    /// URL du manifeste JSON distant du catalogue de modèles.
+    #[arg(long, global = true, env = "LOCALLMY_CATALOG_URL")]
+    catalog_url: Option<String>,
+
+    /// URL du serveur Ollama local (optionnel).
+    #[arg(long, global = true, env = "LOCALLMY_OLLAMA_URL")]
+    ollama_url: Option<String>,
+
     #[command(subcommand)]
     command: Option<Commands>,
 }
@@ -51,7 +72,7 @@ enum Commands {
         #[arg(long)]
         no_open: bool,
     },
-    /// Analyser l'espace disque, la RAM, le CPU et le GPU disponibles.
+    /// Analyser l'espace disque, la RAM, le CPU, le GPU et Ollama.
     Scan {
         #[arg(long)]
         json: bool,
@@ -65,7 +86,22 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Télécharger, vérifier (SHA-256) et lancer un modèle en local.
+    /// Actualiser le catalogue JSON distant sans réinstaller l'application.
+    CatalogRefresh {
+        #[arg(long)]
+        url: Option<String>,
+    },
+    /// Lancer un mini-benchmark réel (tokens/sec & temps au premier token).
+    Benchmark {
+        /// Modèle du catalogue ou référence `ollama:<nom>`.
+        model_id: Option<String>,
+    },
+    /// Vérifier (et installer avec --apply) les mises à jour de locallmy.
+    Update {
+        #[arg(long)]
+        apply: bool,
+    },
+    /// Télécharger, vérifier (SHA-256) et lancer un modèle en local (supporte `ollama:<nom>`).
     Run {
         model_id: String,
         /// Garder seulement le serveur local ouvert sans boucle de chat CLI.
@@ -90,6 +126,7 @@ enum Commands {
 
 #[tokio::main]
 async fn main() {
+    cleanup_old_binary_on_startup();
     if let Err(err) = run_cli().await {
         eprintln!("Erreur : {err}");
         std::process::exit(1);
@@ -107,26 +144,54 @@ async fn run_cli() -> Result<()> {
     } else {
         ComputeBackend::from_cli_str(&cli.backend)
     };
-    let catalog = default_catalog();
+    let manifest_url = cli
+        .catalog_url
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_CATALOG_MANIFEST_URL.to_string());
+    let ollama_url = cli
+        .ollama_url
+        .as_deref()
+        .and_then(normalize_ollama_url)
+        .unwrap_or_else(resolve_ollama_url);
+
+    let (catalog, catalog_meta) = load_catalog_with_cache(&storage, &manifest_url);
+    let calibration = load_calibration(&storage);
     let hw = detect_hardware(storage.root());
+    let client = Client::builder()
+        .user_agent(format!("locallmy/{}", env!("CARGO_PKG_VERSION")))
+        .build()?;
 
     match cli.command.unwrap_or(Commands::Ui {
         port: DEFAULT_UI_PORT,
         no_open: false,
     }) {
         Commands::Ui { port, no_open } => {
-            let state = AppState::new(
+            let ollama = probe_ollama(&client, &ollama_url).await;
+            let state = AppState::with_options(
                 storage,
                 hw,
                 catalog,
+                catalog_meta,
+                manifest_url,
+                ollama,
+                ollama_url,
                 preferred_backend,
                 cli.llama_server_path,
             );
             serve(state, port, !no_open).await?;
         }
         Commands::Scan { json } => {
+            let ollama = probe_ollama(&client, &ollama_url).await;
             if json {
-                println!("{}", serde_json::to_string_pretty(&hw)?);
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "hardware": hw,
+                        "catalog": catalog_meta,
+                        "calibration": calibration,
+                        "ollama": ollama,
+                    }))?
+                );
             } else {
                 println!(
                     "locallmy v{} — Analyse matérielle locale\n",
@@ -158,6 +223,22 @@ async fn run_cli() -> Result<()> {
                     "Budget mémoire  : {:.1} GiB utilisables pour un modèle",
                     hw.effective_model_memory_gib()
                 );
+                println!(
+                    "Catalogue       : {} modèles ({}, maj {})",
+                    catalog_meta.model_count, catalog_meta.source, catalog_meta.updated_at
+                );
+                println!(
+                    "Calibration     : x{:.2} ({} benchmark(s))",
+                    calibration.factor, calibration.sample_count
+                );
+                if ollama.available {
+                    println!(
+                        "Ollama          : détecté ({} modèle(s) prêt(s))",
+                        ollama.models.len()
+                    );
+                } else {
+                    println!("Ollama          : non détecté");
+                }
                 println!("\nRésumé : {}", hw.machine_summary_fr());
             }
         }
@@ -167,12 +248,18 @@ async fn run_cli() -> Result<()> {
             json,
         } => {
             let parsed_uc = UseCase::from_str_loose(&use_case).unwrap_or(UseCase::GeneralChat);
-            match recommend_models(&hw, &catalog, Some(parsed_uc)) {
+            let ollama = probe_ollama(&client, &ollama_url).await;
+            match recommend_models_calibrated(&hw, &catalog, Some(parsed_uc), calibration.factor) {
                 Ok(bundle) => {
                     if json {
                         println!("{}", serde_json::to_string_pretty(&bundle)?);
                     } else {
-                        println!("Usage : {}\n", parsed_uc.label_fr());
+                        println!(
+                            "Usage : {} (catalogue {} · calibration x{:.2})\n",
+                            parsed_uc.label_fr(),
+                            catalog_meta.source,
+                            calibration.factor
+                        );
                         let list = if all {
                             &bundle.all_compatible
                         } else {
@@ -184,8 +271,9 @@ async fn run_cli() -> Result<()> {
                             } else {
                                 ""
                             };
+                            let cal_tag = if rec.is_calibrated { " [Calibré]" } else { "" };
                             println!(
-                                "  • [{}] {} ({}){installed}",
+                                "  • [{}] {} ({}){installed}{cal_tag}",
                                 rec.tier.label_fr(),
                                 rec.model.display_name,
                                 rec.model.id
@@ -197,6 +285,16 @@ async fn run_cli() -> Result<()> {
                                 rec.execution_mode.label_fr()
                             );
                             println!("    {}", rec.model.summary);
+                        }
+                        if ollama.available && !ollama.models.is_empty() {
+                            println!("\nModèles Ollama détectés :");
+                            for om in &ollama.models {
+                                println!(
+                                    "  • ollama:{} ({})",
+                                    om.name,
+                                    format_bytes_human(om.size_bytes)
+                                );
+                            }
                         }
                         println!(
                             "\nPour tester un modèle : locallmy run <id>  (ex. locallmy run {})",
@@ -226,74 +324,191 @@ async fn run_cli() -> Result<()> {
                 }
             }
         }
+        Commands::CatalogRefresh { url } => {
+            let target = url.as_deref().unwrap_or(&manifest_url);
+            let (models, meta) = refresh_remote_catalog(&client, &storage, target).await?;
+            println!(
+                "Catalogue mis à jour : {} modèles (version {}).",
+                models.len(),
+                meta.updated_at
+            );
+        }
+        Commands::Benchmark { model_id } => {
+            let chosen_id = match model_id {
+                Some(id) => id,
+                None => storage
+                    .list_installed_models()?
+                    .into_iter()
+                    .find(|m| !m.is_partial)
+                    .map(|m| m.id)
+                    .ok_or_else(|| {
+                        LocallmyError::Other(
+                            "Aucun modèle installé. Précisez un ID ou lancez `locallmy run <id>` d'abord."
+                                .to_string(),
+                        )
+                    })?,
+            };
+
+            let mut runtime = RuntimeManager::new();
+            let (session, est_tps) = if let Some(ollama_name) = parse_ollama_model_id(&chosen_id) {
+                let s = runtime
+                    .activate_ollama_session(&ollama_url, ollama_name, hw.recommended_backend)
+                    .await;
+                (s, 15.0)
+            } else {
+                let model = find_model_by_id(&catalog, &chosen_id)
+                    .cloned()
+                    .ok_or_else(|| LocallmyError::ModelNotFound(chosen_id.clone()))?;
+                let rec = evaluate_model_calibrated(&hw, &model, Some(model.primary_use_case), 1.0)
+                    .ok_or_else(|| {
+                        LocallmyError::Other(
+                            "Ce modèle dépasse la mémoire disponible sur votre machine."
+                                .to_string(),
+                        )
+                    })?;
+                let bin_path = ensure_runtime_installed(
+                    &client,
+                    &storage,
+                    &hw,
+                    preferred_backend,
+                    cli.llama_server_path.as_deref(),
+                    None,
+                    |p| eprintln!("[Moteur] {} ({:.0}%)", p.message, p.percent),
+                )
+                .await?;
+                let model_path = storage.model_path(&model.id)?;
+                if !storage.is_model_installed(&model.id) {
+                    return Err(LocallmyError::Other(format!(
+                        "Le modèle {} n'est pas encore installé.",
+                        model.id
+                    )));
+                }
+                let s = runtime
+                    .start_model(&client, &bin_path, &model, &model_path, &hw, &rec)
+                    .await?;
+                (s, rec.estimated_tokens_per_sec)
+            };
+
+            println!("Mini-benchmark en cours sur {}…", session.model_name);
+            let res = run_live_benchmark(&client, &session, est_tps).await?;
+            runtime.stop().await;
+
+            let mut cal = load_calibration(&storage);
+            record_benchmark(&mut cal, res.clone());
+            save_calibration(&storage, &cal)?;
+
+            println!("TTFT             : {} ms", res.ttft_ms);
+            println!("Tokens générés   : {}", res.tokens_generated);
+            println!("Vitesse réelle   : {:.1} tokens/sec", res.tokens_per_sec);
+            println!("Vitesse lisible  : {:.1} mots/sec", res.words_per_sec);
+            println!(
+                "Facteur calibré  : x{:.2} (nouvelle moyenne x{:.2})",
+                res.calibration_factor, cal.factor
+            );
+        }
+        Commands::Update { apply } => {
+            let info =
+                check_for_update(&client, env!("CARGO_PKG_VERSION"), &hw.os, &hw.arch).await?;
+            if !info.update_available {
+                println!("locallmy v{} est déjà à jour.", info.current_version);
+            } else {
+                println!(
+                    "Nouvelle version disponible : v{} (actuelle : v{}).",
+                    info.latest_version, info.current_version
+                );
+                if apply {
+                    let res = apply_update(&client, &storage, &info).await?;
+                    println!("{}", res.message);
+                } else {
+                    println!("Lancez `locallmy update --apply` pour installer la mise à jour.");
+                }
+            }
+        }
         Commands::Run {
             model_id,
             server_only,
         } => {
-            let model = find_model_by_id(&catalog, &model_id)
-                .cloned()
-                .ok_or_else(|| LocallmyError::ModelNotFound(model_id.clone()))?;
-            let rec =
-                evaluate_model(&hw, &model, Some(model.primary_use_case)).ok_or_else(|| {
+            let mut runtime = RuntimeManager::new();
+            let session = if let Some(ollama_name) = parse_ollama_model_id(&model_id) {
+                runtime
+                    .activate_ollama_session(&ollama_url, ollama_name, hw.recommended_backend)
+                    .await
+            } else {
+                let model = find_model_by_id(&catalog, &model_id)
+                    .cloned()
+                    .ok_or_else(|| LocallmyError::ModelNotFound(model_id.clone()))?;
+                let rec = evaluate_model_calibrated(
+                    &hw,
+                    &model,
+                    Some(model.primary_use_case),
+                    calibration.factor,
+                )
+                .ok_or_else(|| {
                     LocallmyError::Other(
                         "Ce modèle dépasse la mémoire disponible sur votre machine.".to_string(),
                     )
                 })?;
 
-            let client = Client::builder()
-                .user_agent(format!("locallmy/{}", env!("CARGO_PKG_VERSION")))
-                .build()?;
-
-            let bin_path = ensure_runtime_installed(
-                &client,
-                &storage,
-                &hw,
-                preferred_backend,
-                cli.llama_server_path.as_deref(),
-                None,
-                |p| {
-                    eprintln!("[Moteur] {} ({:.0}%)", p.message, p.percent);
-                },
-            )
-            .await?;
-
-            let model_path = storage.model_path(&model.id)?;
-            let part_path = storage.model_part_path(&model.id)?;
-            if !storage.is_model_installed(&model.id) {
-                let free_bytes = (hw.free_disk_gib.max(0.0) * 1024.0 * 1024.0 * 1024.0) as u64;
-                download_file_resumable(
+                let bin_path = ensure_runtime_installed(
                     &client,
-                    &model.download_url,
-                    &model_path,
-                    &part_path,
-                    Some(&model.sha256),
-                    Some(model.file_size_bytes),
-                    Some(free_bytes),
-                    MODEL_DISK_MARGIN_BYTES,
+                    &storage,
+                    &hw,
+                    preferred_backend,
+                    cli.llama_server_path.as_deref(),
                     None,
                     |p| {
-                        eprint!("\r[Modèle] {:<52} {:>3.0}%", p.message, p.percent);
-                        let _ = io::stderr().flush();
+                        eprintln!("[Moteur] {} ({:.0}%)", p.message, p.percent);
                     },
                 )
                 .await?;
-                eprintln!();
-            }
 
-            let mut runtime = RuntimeManager::new();
-            let session = runtime
-                .start_model(&client, &bin_path, &model, &model_path, &hw, &rec)
-                .await?;
+                let model_path = storage.model_path(&model.id)?;
+                let part_path = storage.model_part_path(&model.id)?;
+                if !storage.is_model_installed(&model.id) {
+                    let free_bytes = (hw.free_disk_gib.max(0.0) * 1024.0 * 1024.0 * 1024.0) as u64;
+                    download_file_resumable(
+                        &client,
+                        &model.download_url,
+                        &model_path,
+                        &part_path,
+                        Some(&model.sha256),
+                        Some(model.file_size_bytes),
+                        Some(free_bytes),
+                        MODEL_DISK_MARGIN_BYTES,
+                        None,
+                        |p| {
+                            let eta_suffix = match p.eta_seconds {
+                                Some(sec) if sec > 0 => {
+                                    format!(" · ~{} restantes", format_eta_fr(sec))
+                                }
+                                _ => String::new(),
+                            };
+                            eprint!(
+                                "\r[Modèle] {:<64} {:>3.0}%{eta_suffix:<22}",
+                                p.message, p.percent
+                            );
+                            let _ = io::stderr().flush();
+                        },
+                    )
+                    .await?;
+                    eprintln!();
+                }
+
+                runtime
+                    .start_model(&client, &bin_path, &model, &model_path, &hw, &rec)
+                    .await?
+            };
+
             println!(
-                "Modèle prêt : {} (http://127.0.0.1:{})",
-                session.model_name, session.port
+                "Modèle prêt : {} ({})",
+                session.model_name, session.base_url
             );
 
             if server_only {
                 println!("Mode --server-only actif. Appuyez sur Ctrl+C pour arrêter.");
                 let _ = tokio::signal::ctrl_c().await;
             } else {
-                interactive_cli_chat(&client, session.port, &model.id).await?;
+                interactive_cli_chat(&client, &session.base_url, &session.model_id).await?;
             }
 
             runtime.stop().await;
@@ -316,6 +531,10 @@ async fn run_cli() -> Result<()> {
                 println!(
                     "Moteur local    : {}",
                     format_bytes_human(summary.runtime_bytes)
+                );
+                println!(
+                    "Documents RAG   : {}",
+                    format_bytes_human(summary.documents_bytes)
                 );
                 println!(
                     "Total locallmy  : {}",
@@ -355,10 +574,10 @@ async fn run_cli() -> Result<()> {
     Ok(())
 }
 
-async fn interactive_cli_chat(client: &Client, port: u16, model_id: &str) -> Result<()> {
+async fn interactive_cli_chat(client: &Client, base_url: &str, model_id: &str) -> Result<()> {
     println!("Tapez votre question puis Entrée (tapez 'exit' ou 'quit' pour quitter).\n");
     let mut messages = Vec::<serde_json::Value>::new();
-    let url = format!("http://127.0.0.1:{port}/v1/chat/completions");
+    let url = format!("{}/v1/chat/completions", base_url.trim_end_matches('/'));
     let stdin = io::stdin();
 
     loop {

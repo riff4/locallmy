@@ -41,7 +41,41 @@ pub struct DownloadProgress {
     pub total_bytes: Option<u64>,
     pub percent: f64,
     pub speed_bytes_per_sec: f64,
+    #[serde(default)]
+    pub eta_seconds: Option<u64>,
     pub message: String,
+}
+
+/// Computes estimated remaining download time in seconds from current progress and speed.
+pub fn compute_eta_seconds(
+    downloaded: u64,
+    total: Option<u64>,
+    speed_bytes_per_sec: f64,
+) -> Option<u64> {
+    let total_bytes = total?;
+    if downloaded >= total_bytes {
+        return Some(0);
+    }
+    if speed_bytes_per_sec < 1024.0 || !speed_bytes_per_sec.is_finite() {
+        return None;
+    }
+    let remaining = total_bytes.saturating_sub(downloaded) as f64;
+    Some((remaining / speed_bytes_per_sec).ceil() as u64)
+}
+
+/// Formats an ETA duration in seconds into a concise French string.
+pub fn format_eta_fr(seconds: u64) -> String {
+    if seconds < 60 {
+        format!("{seconds} s")
+    } else if seconds < 3600 {
+        let mins = seconds / 60;
+        let secs = seconds % 60;
+        format!("{mins} min {secs:02} s")
+    } else {
+        let hours = seconds / 3600;
+        let mins = (seconds % 3600) / 60;
+        format!("{hours} h {mins:02} min")
+    }
 }
 
 /// Downloads `url` into `dest_path` using `part_path` for HTTP Range resumption.
@@ -97,6 +131,7 @@ where
         total_bytes: expected_size,
         percent: compute_percent(existing_len, expected_size),
         speed_bytes_per_sec: 0.0,
+        eta_seconds: None,
         message: "Préparation du téléchargement…".to_string(),
     });
 
@@ -155,6 +190,9 @@ where
         let mut last_emit = Instant::now()
             .checked_sub(PROGRESS_EMIT_INTERVAL)
             .unwrap_or_else(Instant::now);
+        let mut last_sample_time = start;
+        let mut last_sample_bytes = downloaded;
+        let mut smoothed_speed: f64 = 0.0;
 
         let mut stream = response.bytes_stream();
         while let Some(chunk_res) = stream.next().await {
@@ -166,14 +204,33 @@ where
             let now = Instant::now();
             if now.duration_since(last_emit) >= PROGRESS_EMIT_INTERVAL {
                 let elapsed = start.elapsed().as_secs_f64().max(0.001);
-                let speed = downloaded.saturating_sub(bytes_at_start) as f64 / elapsed;
+                let cumulative_speed = downloaded.saturating_sub(bytes_at_start) as f64 / elapsed;
+                let window_secs = now.duration_since(last_sample_time).as_secs_f64();
+                if window_secs >= 0.05 {
+                    let window_speed =
+                        downloaded.saturating_sub(last_sample_bytes) as f64 / window_secs;
+                    smoothed_speed = if smoothed_speed <= 0.0 {
+                        cumulative_speed.max(window_speed)
+                    } else {
+                        0.35 * window_speed + 0.65 * smoothed_speed
+                    };
+                    last_sample_time = now;
+                    last_sample_bytes = downloaded;
+                } else if smoothed_speed <= 0.0 {
+                    smoothed_speed = cumulative_speed;
+                }
+
+                let eta_seconds = compute_eta_seconds(downloaded, total_bytes, smoothed_speed);
+                let speed_mb = smoothed_speed / 1_048_576.0;
+                let message = format!("Téléchargement en cours ({speed_mb:.1} Mo/s)…");
                 on_progress(DownloadProgress {
                     phase: DownloadPhase::Downloading,
                     downloaded_bytes: downloaded,
                     total_bytes,
                     percent: compute_percent(downloaded, total_bytes),
-                    speed_bytes_per_sec: speed,
-                    message: format!("Téléchargement en cours ({:.1} Mo/s)…", speed / 1_048_576.0),
+                    speed_bytes_per_sec: smoothed_speed,
+                    eta_seconds,
+                    message,
                 });
                 last_emit = now;
             }
@@ -187,6 +244,7 @@ where
             total_bytes: total_bytes.or(Some(downloaded)),
             percent: compute_percent(downloaded, total_bytes.or(Some(downloaded))),
             speed_bytes_per_sec: speed,
+            eta_seconds: Some(0),
             message: "Téléchargement terminé.".to_string(),
         });
     }
@@ -204,6 +262,7 @@ where
             total_bytes: total_bytes.or(Some(downloaded)),
             percent: 100.0,
             speed_bytes_per_sec: 0.0,
+            eta_seconds: None,
             message: "Vérification d'intégrité SHA-256…".to_string(),
         });
 
@@ -233,6 +292,7 @@ where
         total_bytes: Some(downloaded),
         percent: 100.0,
         speed_bytes_per_sec: 0.0,
+        eta_seconds: None,
         message: "Fichier vérifié et prêt.".to_string(),
     });
 
@@ -356,7 +416,7 @@ mod tests {
         // Seed the first 1000 bytes to force HTTP 206 resume.
         fs::write(&part, &payload[..1000]).unwrap();
 
-        let client = Client::new();
+        let client = Client::builder().no_proxy().build().unwrap();
         let mut phases = Vec::new();
         let total = download_file_resumable(
             &client,
@@ -388,7 +448,7 @@ mod tests {
         let dest = tmp.path().join("bad.gguf");
         let part = tmp.path().join("bad.gguf.part");
 
-        let client = Client::new();
+        let client = Client::builder().no_proxy().build().unwrap();
         let err = download_file_resumable(
             &client,
             &url,
@@ -429,5 +489,16 @@ mod tests {
         .unwrap_err();
 
         assert!(matches!(err, LocallmyError::InsufficientDisk { .. }));
+    }
+
+    #[test]
+    fn computes_and_formats_eta_properly() {
+        assert_eq!(compute_eta_seconds(100, None, 10_000.0), None);
+        assert_eq!(compute_eta_seconds(100, Some(1000), 100.0), None);
+        assert_eq!(compute_eta_seconds(1000, Some(1000), 10_000.0), Some(0));
+        assert_eq!(compute_eta_seconds(0, Some(100_000), 10_000.0), Some(10));
+        assert_eq!(format_eta_fr(45), "45 s");
+        assert_eq!(format_eta_fr(135), "2 min 15 s");
+        assert_eq!(format_eta_fr(3900), "1 h 05 min");
     }
 }
